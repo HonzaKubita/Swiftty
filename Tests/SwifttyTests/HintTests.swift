@@ -7,7 +7,7 @@ import Testing
 
     private func help(_ text: String) -> (signature: String, current: String?, summary: String?)? {
         guard let help = engine.argumentHelp(text: text, caret: (text as NSString).length) else { return nil }
-        return (help.parts.map(\.text).joined(separator: " "), help.placeholder, help.summary)
+        return (help.signature, help.placeholder, help.summary)
     }
 
     @Test func namesTheArgumentAtTheCaret() throws {
@@ -17,16 +17,28 @@ import Testing
         // Typing an argument keeps its hint; finishing it moves to the next.
         #expect(help("git clone https://x")?.current == "‹url›")
         #expect(help("git clone https://x ")?.current == "[‹folder›]")
-        // Past the last one there is nothing more to say, unless the last repeats.
-        #expect(help("git clone https://x there ") == nil)
+        // Past the last one nothing is current any more, unless the last repeats.
+        #expect(help("git clone https://x there ")?.current == nil)
         #expect(help("git add a.txt b.txt ")?.current == "‹file›…")
+        // Each slot knows what was typed into it.
+        let slots = try #require(engine.argumentHelp(text: "git clone https://x there ", caret: 26)).slots
+        #expect(slots.map(\.state) == [.filled, .filled] && slots.map(\.values) == [["https://x"], ["there"]])
+        let adding = try #require(engine.argumentHelp(text: "git add a.txt b.txt ", caret: 20)).slots
+        #expect(adding[0].state == .current && adding[0].values == ["a.txt", "b.txt"] && adding[0].symbol == "doc")
+        #expect(slots[0].symbol == "link" && slots[1].symbol == "folder")
     }
 
     @Test func followsOptionsAndSubcommands() throws {
         // An option's value belongs to the option, and doesn't count as an argument.
         let message = try #require(help("git commit -m "))
-        #expect(message.signature == "git commit -m ‹message›" && message.summary == "Commit message")
+        // The option's value is the current slot; the arguments wait after it.
+        #expect(message.signature == "git commit -m ‹message› [‹file›…]" && message.summary == "Commit message")
+        #expect(message.current == "‹message›")
         #expect(help("git switch -c topic ")?.current == "‹branch›")
+        // Options given earlier are slots too, with their values.
+        let given = try #require(engine.argumentHelp(text: "git commit --amend -m fix ", caret: 26)).slots
+        #expect(given.prefix(2).map(\.option) == ["--amend", "-m"] && given.prefix(2).map(\.values) == [[], ["fix"]])
+        #expect(given.prefix(2).allSatisfy { $0.state == .filled })
         // A finished option says what it does.
         #expect(help("git switch --create")?.summary == "Create and switch to a new branch")
         // Before a subcommand is chosen, that is what's expected.

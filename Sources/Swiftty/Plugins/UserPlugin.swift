@@ -75,8 +75,9 @@ struct UserPlugin: SwifttyPlugin {
             var summary: String?
             var optional: Bool?
             var repeats: Bool?
+            var symbol: String?
 
-            private enum Keys: String, CodingKey { case name, summary, optional, repeats }
+            private enum Keys: String, CodingKey { case name, summary, optional, repeats, symbol }
 
             init(from decoder: Decoder) throws {
                 if let name = try? decoder.singleValueContainer().decode(String.self) {
@@ -88,6 +89,7 @@ struct UserPlugin: SwifttyPlugin {
                 summary = try c.decodeIfPresent(String.self, forKey: .summary)
                 optional = try c.decodeIfPresent(Bool.self, forKey: .optional)
                 repeats = try c.decodeIfPresent(Bool.self, forKey: .repeats)
+                symbol = try c.decodeIfPresent(String.self, forKey: .symbol)
             }
         }
 
@@ -170,7 +172,8 @@ struct UserPlugin: SwifttyPlugin {
                     },
                     arguments: c.arguments.map { $0.map { source($0, prefix: prefix) } },
                     hints: (c.hints ?? []).map {
-                        ArgumentHint($0.name, $0.summary, optional: $0.optional ?? false, repeats: $0.repeats ?? false)
+                        ArgumentHint($0.name, $0.summary, optional: $0.optional ?? false, repeats: $0.repeats ?? false,
+                                     symbol: $0.symbol)
                     })
     }
 

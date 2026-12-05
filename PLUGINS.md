@@ -5,7 +5,7 @@ A plugin teaches Swiftty about one tool. It can contribute four things, all opti
 | | What it is | Where it shows |
 |---|---|---|
 | **Completions** | A spec of the tool's subcommands, options and argument values | The list above the prompt |
-| **Argument hints** | What each argument of a command is | Under the prompt, while that argument is typed |
+| **Argument hints** | What each argument of a command is | Chips under the prompt, one per argument, while the command is typed |
 | **Probes** | Small shell snippets that report state after every command | (invisible: they feed the other two) |
 | **Status pills** | Labels built from that state | The row above the prompt (folder, git branch, …) |
 
@@ -180,10 +180,15 @@ front of your command are skipped for you.
 
 ## Argument hints
 
-Completions offer values; hints say what a value *is*. While an argument is typed, Swiftty shows the command
-as a signature under the prompt, with that argument picked out and one line about it:
+Completions offer values; hints say what a value *is*. While a command is typed, Swiftty lays it out under
+the prompt as a row of chips, one per argument:
 
-    git clone ‹url› [‹folder›]     Where the repository is
+- an argument already typed shows a check mark and its value,
+- the one being typed is lit, with a line beside the row saying what it is,
+- the ones still to come are outlined, dashed when they can be left out,
+- one that repeats counts its values, and options already given appear as chips with theirs.
+
+For `git clone https://… ` that is: `git clone` · ✓ url https://… · **folder** optional · "Where to put it".
 
 ```swift
 CommandSpec("clone", "Copy a repository", arguments: [.directories],
@@ -201,6 +206,9 @@ CommandSpec("commit", "Record changes", options: [
 - Hints don't change what completes. A command can have hints and no completions (a URL can't be completed,
   but it can be named).
 - Keep the name to a word or two and the summary to a short phrase without a full stop.
+- Each chip has an icon. Swiftty picks one from the name (`branch`, `folder`, `file`, `url`, `message`,
+  `image`, `remote` and other common names have their own); give `symbol:` (JSON: `"symbol"`) with an SF Symbol
+  name to choose another.
 
 ## Probes
 

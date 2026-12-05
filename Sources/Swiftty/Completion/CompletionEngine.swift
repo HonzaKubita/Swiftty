@@ -109,10 +109,13 @@ struct CompletionEngine: Sendable {
         var path: [String]
         /// Set when the word at the caret is the value of this option.
         var option: CommandSpec.Option?
-        /// How many positional arguments of `spec` come before the word at the caret.
-        var position: Int
+        /// The positional arguments of `spec` typed before the word at the caret.
+        var positionals: [String]
+        /// The options of `spec` typed before the caret, with the value of those that take one.
+        var options: [(name: String, hint: String?, value: String?)] = []
 
         var optionValue: ArgumentSource? { option?.argument }
+        var position: Int { positionals.count }
     }
 
     /// Walk the words after the command name down the spec's subcommands.
@@ -120,80 +123,142 @@ struct CompletionEngine: Sendable {
         var spec = root
         var path = [command ?? root.name]
         var pending: CommandSpec.Option?
-        var position = 0
+        var positionals: [String] = []
+        var options: [(name: String, hint: String?, value: String?)] = []
         for word in arguments {
             if pending != nil {
+                options[options.count - 1].value = word
                 pending = nil
             } else if word.hasPrefix("-"), word != "-" {
                 let option = spec.options.first { $0.names.contains(word) }
                 pending = option?.takesValue == true ? option : nil
-            } else if position == 0, let sub = spec.subcommands.first(where: { $0.allNames.contains(word) }) {
+                options.append((word, option?.hint, nil))
+            } else if positionals.isEmpty, let sub = spec.subcommands.first(where: { $0.allNames.contains(word) }) {
                 spec = sub
                 path.append(word)
+                // A subcommand's options are its own.
+                options = []
             } else {
-                position += 1
+                positionals.append(word)
             }
         }
-        return Resolved(spec: spec, path: path, option: pending, position: position)
+        // The option the caret is in is shown as the current slot, not as one already given.
+        if pending != nil { options.removeLast() }
+        return Resolved(spec: spec, path: path, option: pending, positionals: positionals, options: options)
     }
 
     // MARK: Argument hints
 
-    /// What the command expects where the caret is, from the plugins' hints.
+    /// What the command expects, from the plugins' hints: the command as a row of slots,
+    /// one per argument, with what has been typed into each and which one the caret is in.
     struct ArgumentHelp: Sendable, Equatable {
-        struct Part: Sendable, Equatable {
-            var text: String
-            /// The part the caret is in.
-            var isCurrent = false
+        struct Slot: Sendable, Equatable {
+            enum State: Sendable, Equatable {
+                case filled     // typed already
+                case current    // the caret is here
+                case upcoming   // still to come
+            }
+            /// What the argument is: "branch". Empty for an option that takes no value.
+            var name: String
+            var state: State
+            /// What was typed into it so far (several for an argument that repeats).
+            var values: [String] = []
+            var optional = false
+            var repeats = false
+            /// SF Symbol for its chip.
+            var symbol = "character.cursor.ibeam"
+            /// Set for an option's slot: the option as typed ("-m").
+            var option: String?
+
+            /// The slot as plain text: "‹branch›", "[‹folder›]", "‹file›…".
+            var placeholder: String {
+                guard !name.isEmpty else { return option ?? "" }
+                let text = "‹\(name)›" + (repeats ? "…" : "")
+                return optional ? "[" + text + "]" : text
+            }
         }
-        /// The command as a signature: "git", "switch", "‹branch›".
-        var parts: [Part]
-        /// What goes in the current part.
+
+        /// The command and subcommands typed so far: ["git", "switch"].
+        var command: [String]
+        var slots: [Slot]
+        /// What goes in the current slot.
         var summary: String?
-        /// The current part's placeholder ("‹branch›"), for showing after the caret.
-        var placeholder: String? { parts.first(where: \.isCurrent)?.text }
+
+        var current: Slot? { slots.first { $0.state == .current } }
+        /// The current slot's placeholder ("‹branch›"), for showing after the caret.
+        var placeholder: String? { current.flatMap { $0.name.isEmpty ? nil : $0.placeholder } }
+        /// The whole thing as one line of text.
+        var signature: String {
+            (command + slots.flatMap { slot in
+                [slot.option, slot.name.isEmpty ? nil : slot.placeholder].compactMap { $0 }
+            }).joined(separator: " ")
+        }
     }
 
-    /// Nil when no plugin knows the command, or it has nothing to say about this place.
+    /// Nil when no plugin knows the command, or it has nothing to say about it.
     func argumentHelp(text: String, caret: Int) -> ArgumentHelp? {
         let line = CommandLine.parse(text, caret: caret)
         let words = Self.strippingWrappers(line.words)
         guard let command = words.first, let root = specs[(command as NSString).lastPathComponent] else { return nil }
         let resolved = Self.resolve(root, arguments: words.dropFirst(), command: command)
         let spec = resolved.spec
-        var parts = resolved.path.map { ArgumentHelp.Part(text: $0) }
+        typealias Slot = ArgumentHelp.Slot
 
-        // The value of an option: "-m ‹message›".
+        // The option the caret is in: its value ("-m ‹message›"), or the option itself once
+        // it is one the command has.
+        var optionSlot: Slot?
+        var summary: String?
         if let option = resolved.option {
-            parts.append(.init(text: words.last ?? option.names[0]))
-            parts.append(.init(text: "‹\(option.hint ?? "value")›", isCurrent: true))
-            return ArgumentHelp(parts: parts, summary: option.summary)
-        }
-        // An option being typed: say what it does once it is one the command has.
-        if line.current.hasPrefix("-"), line.current != "-" {
-            guard let option = spec.options.first(where: { $0.names.contains(line.current) }), let summary = option.summary
+            let name = option.hint ?? "value"
+            optionSlot = Slot(name: name, state: .current, symbol: ArgumentHint.icon(forName: name),
+                              option: words.last ?? option.names[0])
+            summary = option.summary
+        } else if line.current.hasPrefix("-"), line.current != "-" {
+            guard let option = spec.options.first(where: { $0.names.contains(line.current) }), option.summary != nil
             else { return nil }
-            parts.append(.init(text: line.current, isCurrent: true))
-            if let hint = option.hint { parts.append(.init(text: "‹\(hint)›")) }
-            return ArgumentHelp(parts: parts, summary: summary)
+            optionSlot = Slot(name: "", state: .current, symbol: "minus.square", option: line.current)
+            summary = option.summary
         }
-        guard !spec.hints.isEmpty else {
-            // No hints, but a choice of subcommands still to make.
-            guard !spec.subcommands.isEmpty, resolved.position == 0 else { return nil }
-            parts.append(.init(text: "‹command›", isCurrent: true))
-            return ArgumentHelp(parts: parts, summary: spec.summary)
-        }
-        var index = resolved.position
-        if index >= spec.hints.count {
-            guard spec.hints.last?.repeats == true else { return nil }
-            index = spec.hints.count - 1
-        }
+
+        // The positional arguments, each with what was typed into it.
+        var slots: [Slot] = []
+        let typed = resolved.positionals
         for (i, hint) in spec.hints.enumerated() {
-            var text = "‹\(hint.name)›" + (hint.repeats ? "…" : "")
-            if hint.optional { text = "[" + text + "]" }
-            parts.append(.init(text: text, isCurrent: i == index))
+            let isLast = i == spec.hints.count - 1
+            var slot = Slot(name: hint.name, state: .upcoming, optional: hint.optional, repeats: hint.repeats, symbol: hint.icon)
+            if isLast, hint.repeats {
+                slot.values = Array(typed.dropFirst(i))
+                slot.state = typed.count >= i ? .current : .upcoming
+            } else if i < typed.count {
+                slot.values = [typed[i]]
+                slot.state = .filled
+            } else if i == typed.count {
+                slot.state = .current
+            }
+            slots.append(slot)
         }
-        return ArgumentHelp(parts: parts, summary: spec.hints[index].summary ?? spec.summary)
+        if spec.hints.isEmpty {
+            // No hints, but maybe a choice of subcommands still to make.
+            if !spec.subcommands.isEmpty, typed.isEmpty {
+                slots.append(Slot(name: "command", state: .current, symbol: "chevron.forward.square"))
+                if optionSlot == nil { summary = spec.summary }
+            } else if optionSlot == nil {
+                return nil
+            }
+        } else if optionSlot == nil, let index = slots.firstIndex(where: { $0.state == .current }) {
+            summary = spec.hints[index].summary ?? spec.summary
+        }
+        if let optionSlot {
+            // While an option is being typed, the arguments wait.
+            for i in slots.indices where slots[i].state == .current { slots[i].state = .upcoming }
+            slots.insert(optionSlot, at: slots.firstIndex { $0.state == .upcoming } ?? slots.count)
+        }
+        // Options already given come first, each with its value.
+        let given = resolved.options.map { option in
+            Slot(name: option.value == nil ? "" : (option.hint ?? "value"), state: .filled,
+                 values: option.value.map { [$0] } ?? [], symbol: "minus.square", option: option.name)
+        }
+        return ArgumentHelp(command: resolved.path, slots: given + slots, summary: summary)
     }
 
     static func complete(_ root: CommandSpec, request: CompletionRequest, host: HostFiles) async -> [Completion] {

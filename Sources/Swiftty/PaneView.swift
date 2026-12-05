@@ -259,7 +259,7 @@ struct PromptBar: View {
                 if let help = controller.argumentHelp {
                     ArgumentHelpRow(help: help)
                         .padding(.leading, Self.fieldInset - 14)
-                        .transition(.opacity)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
         }
@@ -337,34 +337,163 @@ extension StatusPill.Tint {
     }
 }
 
-/// Under the prompt: the command as a signature with the argument being typed picked
-/// out, and what goes there. Comes from the plugins' argument hints.
+/// Under the prompt: the command laid out as chips, one per argument. Arguments already
+/// typed show their value, the one being typed is lit, the ones to come are outlined
+/// (dashed when they can be left out), and a line says what the current one is.
+/// Comes from the plugins' argument hints.
 struct ArgumentHelpRow: View {
     let help: CompletionEngine.ArgumentHelp
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                ForEach(Array(help.parts.enumerated()), id: \.offset) { _, part in
-                    Text(verbatim: part.text)
-                        .font(.system(size: 11.5, weight: part.isCurrent ? .semibold : .regular, design: .monospaced))
-                        .foregroundStyle(part.isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                }
+        HStack(spacing: 6) {
+            Text(verbatim: help.command.joined(separator: " "))
+                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+            ForEach(Array(help.slots.enumerated()), id: \.offset) { _, slot in
+                ArgumentChip(slot: slot)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
             }
-            .lineLimit(1)
-            .layoutPriority(1)
             if let summary = help.summary {
-                Text(verbatim: summary)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                HStack(spacing: 8) {
+                    Capsule().fill(.tertiary).frame(width: 1.5, height: 12)
+                    Text(verbatim: summary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .contentTransition(.opacity)
+                }
+                .padding(.leading, 4)
             }
             Spacer(minLength: 0)
         }
-        .frame(height: 16)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Argument hint")
+        .frame(height: 24)
+        .animation(.snappy(duration: 0.22), value: help)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Arguments: \(help.signature)" + (help.summary.map { ". " + $0 } ?? ""))
+    }
+}
+
+/// One argument of the command being typed.
+struct ArgumentChip: View {
+    let slot: CompletionEngine.ArgumentHelp.Slot
+
+    private var isCurrent: Bool { slot.state == .current }
+    private var isFilled: Bool { slot.state == .filled || (isCurrent && !slot.values.isEmpty && slot.repeats) }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let option = slot.option {
+                // An option's own spelling leads its chip: -m | message
+                Text(verbatim: option)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                if !slot.name.isEmpty {
+                    Capsule().fill(isCurrent ? AnyShapeStyle(.tint.opacity(0.35)) : AnyShapeStyle(.tertiary)).frame(width: 1, height: 12)
+                }
+            }
+            if !slot.name.isEmpty, !(slot.option != nil && slot.state == .filled) {
+                Image(systemName: slot.state == .filled ? "checkmark" : slot.symbol)
+                    .font(.system(size: slot.state == .filled ? 8.5 : 10, weight: .semibold))
+                    .foregroundStyle(iconStyle)
+                    .frame(width: 12)
+                    .contentTransition(.symbolEffect(.replace))
+                label
+            } else if slot.option != nil, let value = slot.values.last {
+                // An option given earlier: -p | 8080:80
+                Text(verbatim: value)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 120)
+            }
+            if slot.repeats, slot.values.count > 1 || (isCurrent && !slot.values.isEmpty) {
+                // How many values a repeating argument has so far.
+                Text(verbatim: "\(slot.values.count)")
+                    .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(isCurrent ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+                    .padding(.horizontal, 5)
+                    .frame(height: 14)
+                    .background(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary), in: .capsule)
+                    .contentTransition(.numericText())
+            } else if slot.repeats, slot.state != .filled {
+                Image(systemName: "plus")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background(background, in: .capsule)
+        .overlay {
+            Capsule().strokeBorder(border, style: StrokeStyle(lineWidth: isCurrent ? 1.2 : 1, dash: dashed ? [3, 2.5] : []))
+        }
+        .fixedSize()
+        .help(tooltip)
+    }
+
+    /// The value typed into a filled slot (its name in small type before it), or the
+    /// name of one still to fill.
+    @ViewBuilder private var label: some View {
+        if slot.state == .filled, let value = slot.values.last {
+            Text(verbatim: slot.name)
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+            Text(verbatim: value)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.primary.opacity(0.85))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 150)
+        } else {
+            Text(verbatim: slot.name)
+                .font(.system(size: 11.5, weight: isCurrent ? .semibold : .regular))
+                .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            if slot.optional, isCurrent {
+                Text("optional")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.tint.opacity(0.7))
+            }
+        }
+    }
+
+    private var iconStyle: AnyShapeStyle {
+        switch slot.state {
+        case .filled: AnyShapeStyle(.green)
+        case .current: AnyShapeStyle(.tint)
+        case .upcoming: AnyShapeStyle(.tertiary)
+        }
+    }
+
+    private var background: AnyShapeStyle {
+        switch slot.state {
+        case .filled: AnyShapeStyle(.quaternary.opacity(0.7))
+        case .current: AnyShapeStyle(.tint.opacity(0.16))
+        case .upcoming: AnyShapeStyle(.clear)
+        }
+    }
+
+    private var border: AnyShapeStyle {
+        switch slot.state {
+        case .filled: AnyShapeStyle(.clear)
+        case .current: AnyShapeStyle(.tint.opacity(0.75))
+        case .upcoming: AnyShapeStyle(.secondary.opacity(0.35))
+        }
+    }
+
+    /// An argument that can be left out has a dashed outline while it is still to come.
+    private var dashed: Bool { slot.optional && slot.state == .upcoming }
+
+    private var tooltip: String {
+        var parts = [slot.name.isEmpty ? (slot.option ?? "") : slot.name]
+        if slot.optional { parts.append("can be left out") }
+        if slot.repeats { parts.append("takes any number of values") }
+        if !slot.values.isEmpty { parts.append("typed: " + slot.values.joined(separator: " ")) }
+        return parts.joined(separator: " · ")
     }
 }
 

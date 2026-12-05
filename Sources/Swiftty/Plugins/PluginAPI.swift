@@ -227,12 +227,43 @@ struct ArgumentHint: Sendable, Hashable {
     var optional: Bool
     /// The argument takes any number of values.
     var repeats: Bool
+    /// An SF Symbol for the argument's chip. Left out, Swiftty picks one from the name
+    /// ("branch", "folder", "url" and other common ones have their own).
+    var symbol: String?
 
-    init(_ name: String, _ summary: String? = nil, optional: Bool = false, repeats: Bool = false) {
+    init(_ name: String, _ summary: String? = nil, optional: Bool = false, repeats: Bool = false, symbol: String? = nil) {
         self.name = name
         self.summary = summary
         self.optional = optional
         self.repeats = repeats
+        self.symbol = symbol
+    }
+
+    /// The symbol to show: the one given, or one that fits the name.
+    var icon: String { symbol ?? Self.icon(forName: name) }
+
+    /// A symbol for what an argument is called.
+    static func icon(forName name: String) -> String {
+        let name = name.lowercased()
+        let table: [(words: [String], symbol: String)] = [
+            (["url", "link", "address"], "link"),
+            (["folder", "directory", "dir", "path", "context"], "folder"),
+            (["file", "makefile", "dockerfile", "from", "to", "input", "output"], "doc"),
+            (["branch", "base", "start", "upstream"], "arrow.triangle.branch"),
+            (["commit", "revision", "ref"], "smallcircle.filled.circle"),
+            (["remote", "host", "server"], "network"),
+            (["message", "text", "filter"], "text.bubble"),
+            (["environment", "env"], "shippingbox"),
+            (["package", "crate", "formula", "module"], "shippingbox"),
+            (["image"], "cube"),
+            (["container", "service"], "cube.box"),
+            (["command", "script", "target", "argument"], "terminal"),
+            (["count", "jobs", "lines", "number", "port"], "number"),
+            (["name", "tag", "user"], "tag"),
+            (["="], "equal.circle"),
+        ]
+        for (words, symbol) in table where words.contains(where: { name.contains($0) }) { return symbol }
+        return "character.cursor.ibeam"
     }
 }
 
