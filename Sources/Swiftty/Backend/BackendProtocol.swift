@@ -1,0 +1,127 @@
+import Foundation
+
+// What the app and swiftty-backend say to each other (see backend/main.go).
+
+/// How a line will run, worked out by the backend on the machine it runs on.
+struct ShellPlan: Decodable, Sendable, Equatable {
+    /// "empty", "run", "builtin", "assign", "shell", "notFound" or "incomplete".
+    var action = "empty"
+    var path: String?
+    var name: String?
+    var message: String?
+    var argc = 0
+    var alias: String?
+    var globbed: Int?
+    var names: [String]?
+    var spans: [Span] = []
+    /// Every program with this name on the PATH, and which one will run (⌥Tab moves on).
+    var choices: [String]?
+    var choice = 0
+
+    /// A stretch of the typed text (UTF-16), for coloring it in the prompt.
+    struct Span: Decodable, Sendable, Equatable {
+        var loc: Int
+        var len: Int
+        var kind: String
+    }
+}
+
+/// What the backend has to say about a command it handled itself.
+struct BackendNote: Decodable, Sendable, Equatable {
+    var kind: String
+    var text: String
+    var error: Bool
+}
+
+struct BackendEntry: Decodable, Sendable {
+    var n: String
+    var d: Bool
+    var x: Bool
+}
+
+struct BackendRequest: Encodable, Sendable {
+    var op: String
+    var id: Int?
+    var text: String?
+    var shell: Bool?
+    var argv: [String]?
+    var cols: Int?
+    var rows: Int?
+    var xpx: Int?
+    var ypx: Int?
+    var dir: String?
+    var prefix: String?
+    var limit: Int?
+    var dirs: [String]?
+    var script: String?
+    var name: String?
+    var value: String?
+    var cwd: String?
+    var lang: String?
+}
+
+struct BackendMessage: Decodable, Sendable {
+    var re: Int?
+    var ev: String?
+    var plan: ShellPlan?
+    var result: String?
+    var note: BackendNote?
+    var viaShell: Bool?
+    var entries: [BackendEntry]?
+    var names: [String]?
+    var out: String?
+    var cwd: String?
+    var home: String?
+    var shell: String?
+    var env: [String: String]?
+    var lastExit: Int32?
+    var code: Int32?
+}
+
+enum Backend {
+    /// The protocol's version: the backend is installed on servers under this name.
+    static let version = "1"
+    static let magic = Data("\u{0}SWIFTTY-BACKEND \(version)\n".utf8)
+
+    #if arch(arm64)
+    static let localPlatform = "darwin-arm64"
+    #else
+    static let localPlatform = "darwin-amd64"
+    #endif
+
+    /// The backend built for a platform ("linux-amd64"), from the app's resources.
+    static func binary(for platform: String) -> URL? {
+        var folders: [URL] = []
+        if let dir = ProcessInfo.processInfo.environment["SWIFTTY_BACKEND_DIR"] { folders.append(URL(fileURLWithPath: dir)) }
+        if let resources = Bundle.main.resourceURL { folders.append(resources.appendingPathComponent("backend")) }
+        #if DEBUG
+        // Running from the source tree (tests): what scripts/build-backend.sh made.
+        folders.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("build/backend"))
+        #endif
+        return folders.map { $0.appendingPathComponent("swiftty-backend-" + platform) }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) || FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// The platform name for what `uname -s` and `uname -m` print, when Swiftty has a backend for it.
+    static func platform(system: String, machine: String) -> String? {
+        let os: String
+        switch system.lowercased() {
+        case "linux": os = "linux"
+        case "darwin": os = "darwin"
+        default: return nil
+        }
+        switch machine.lowercased() {
+        case "x86_64", "amd64": return os + "-amd64"
+        case "aarch64", "arm64": return os + "-arm64"
+        default: return nil
+        }
+    }
+
+    /// A locale for programs when the app has none set: one the system really has.
+    static var language: String {
+        let locale = Locale.current
+        let wanted = "\(locale.language.languageCode?.identifier ?? "en")_\(locale.region?.identifier ?? "US").UTF-8"
+        return FileManager.default.fileExists(atPath: "/usr/share/locale/" + wanted) ? wanted : "en_US.UTF-8"
+    }
+}

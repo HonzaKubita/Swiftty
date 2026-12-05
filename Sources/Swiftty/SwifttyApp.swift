@@ -246,7 +246,7 @@ struct SwifttyCommands: Commands {
         }
         CommandMenu("Shell") {
             let pane = state?.selectedTab?.pane
-            Button("Run in zsh") { if let pane { pane.submit(pane.promptText, inZsh: true) } }
+            Button("Run in \(pane?.context.shellName ?? "zsh")") { if let pane { pane.submit(pane.promptText, inShell: true) } }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(pane == nil || pane?.shellState != .prompt)
             Button("Show Variables") { pane?.showingEnvironment.toggle() }

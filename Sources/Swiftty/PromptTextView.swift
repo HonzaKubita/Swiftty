@@ -8,6 +8,8 @@ protocol PromptTextViewDelegate: AnyObject {
     /// Return was pressed; `inZsh` when it was ⌘Return (run the line in zsh).
     func promptSubmit(_ view: PromptTextView, inZsh: Bool)
     func promptShowEnvironment(_ view: PromptTextView)
+    /// ⌥Tab: when several programs share the command's name, use the next one.
+    func promptCycleProgram(_ view: PromptTextView)
     /// Return true if the key was handled by the completion list.
     func promptCompletionKey(_ view: PromptTextView, _ key: PromptTextView.CompletionKey) -> Bool
     func promptHistory(_ view: PromptTextView, older: Bool) -> String?
@@ -94,6 +96,9 @@ final class PromptTextView: NSTextView {
             }
             if promptDelegate?.promptCompletionKey(self, .accept) == true { return }
             promptDelegate?.promptSubmit(self, inZsh: false)
+            return
+        case 0x30 where flags == .option: // option-tab
+            promptDelegate?.promptCycleProgram(self)
             return
         case 0x30 where plain: // tab
             if promptDelegate?.promptCompletionKey(self, .tab) == true { return }

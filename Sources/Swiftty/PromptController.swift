@@ -13,7 +13,7 @@ final class PromptController: PromptTextViewDelegate {
     /// Caret x position in the prompt view, for anchoring the completion list.
     private(set) var caretX: CGFloat = 0
     /// How the typed line will run (which program, a builtin, zsh, or not at all).
-    private(set) var plan = NativeShell.Plan(action: .empty)
+    private(set) var plan = ShellPlan()
 
     @ObservationIgnored weak var textView: PromptTextView?
     @ObservationIgnored private let pane: PaneModel
@@ -25,6 +25,9 @@ final class PromptController: PromptTextViewDelegate {
     @ObservationIgnored private var dismissedByUser = false
     /// True while a completion is being inserted, so the edit doesn't start its own refresh.
     @ObservationIgnored private var applying = false
+    @ObservationIgnored private var planRound = 0
+    /// True between Return and the backend's answer, so a second Return doesn't run it twice.
+    @ObservationIgnored private var submitting = false
 
     init(pane: PaneModel, history: CommandHistory) {
         self.pane = pane
@@ -53,39 +56,54 @@ final class PromptController: PromptTextViewDelegate {
     func promptSubmit(_ view: PromptTextView, inZsh: Bool) {
         let text = view.string
         dismiss()
-        // A line that can't run (no such program, an open quote) stays, for fixing or ⌘Return.
-        guard pane.submit(text, inZsh: inZsh) else { return }
-        suggestion = nil
-        view.resetHistoryBrowsing()
-        historyIndex = nil
-        view.text = ""
+        guard !submitting else { return }
+        submitting = true
+        pane.submit(text, inShell: inZsh) { [weak self, weak view] accepted in
+            guard let self else { return }
+            self.submitting = false
+            // A line that can't run (no such program, an open quote) stays, for fixing or ⌘Return.
+            guard accepted, let view else { return }
+            self.suggestion = nil
+            view.resetHistoryBrowsing()
+            self.historyIndex = nil
+            if view.string == text { view.text = "" }
+        }
+    }
+
+    func promptCycleProgram(_ view: PromptTextView) {
+        refreshPlan(cycle: true)
     }
 
     func promptShowEnvironment(_ view: PromptTextView) {
         pane.showingEnvironment.toggle()
     }
 
-    /// Work out again how the line will run, and color it to match. Called when the text
-    /// changes and when the shell does (another folder can hold another `./script`).
-    func refreshPlan() {
+    /// Ask the backend again how the line will run, and color it to match. Called when the
+    /// text changes and when the shell does (another folder can hold another `./script`).
+    func refreshPlan(cycle: Bool = false) {
         let text = textView?.string ?? pane.promptText
-        let plan = NativeShell.plan(text, state: pane.context)
-        if plan != self.plan { self.plan = plan }
-        let commandColor: NSColor = switch plan.action {
-        case .notFound: .systemRed
-        case .zsh: .systemPurple
-        default: .systemGreen
-        }
-        textView?.highlight(plan.spans.map { span in
-            let color: NSColor = switch span.kind {
-            case .command: commandColor
-            case .option: .systemTeal
-            case .string: .systemOrange
-            case .variable, .assignment: .systemBlue
-            case .shellSyntax: .systemPurple
+        planRound += 1
+        let round = planRound
+        pane.plan(text, cycle: cycle) { [weak self] plan in
+            // The text moved on while the backend was answering: a newer answer is coming.
+            guard let self, round == self.planRound else { return }
+            if plan != self.plan { self.plan = plan }
+            let commandColor: NSColor = switch plan.action {
+            case "notFound": .systemRed
+            case "shell": .systemPurple
+            default: .systemGreen
             }
-            return (span.range, color)
-        })
+            self.textView?.highlight(plan.spans.map { span in
+                let color: NSColor = switch span.kind {
+                case "command": commandColor
+                case "option": .systemTeal
+                case "string": .systemOrange
+                case "variable", "assignment": .systemBlue
+                default: .systemPurple
+                }
+                return (NSRange(location: span.loc, length: span.len), color)
+            })
+        }
     }
 
     func promptCompletionKey(_ view: PromptTextView, _ key: PromptTextView.CompletionKey) -> Bool {
@@ -140,9 +158,8 @@ final class PromptController: PromptTextViewDelegate {
         }
     }
 
-    func promptInterrupt(_ view: PromptTextView) {
-        pane.sendControl("c")
-    }
+    /// ⌃C in an empty prompt: nothing runs, so there is nothing to stop.
+    func promptInterrupt(_ view: PromptTextView) {}
 
     func promptClearScreen(_ view: PromptTextView) {
         pane.clearScreen()
@@ -154,7 +171,7 @@ final class PromptController: PromptTextViewDelegate {
         guard let view = textView, !dismissedByUser || selectFirst else { return }
         let text = view.string, caret = view.caret
         let shell = pane.shell
-        let host = ShellHost.local
+        let host = pane.files
         let engine = PluginRegistry.shared.engine
         let recent = history.recentCommandNames()
         completionTask?.cancel()

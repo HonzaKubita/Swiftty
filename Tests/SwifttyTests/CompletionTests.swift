@@ -284,47 +284,6 @@ extension ShellReport {
     }
 }
 
-@MainActor
-struct ShellProcessTests {
-    /// Collects what a process prints until it ends.
-    private func run(_ script: String, input: String? = nil) async throws -> (output: String, code: Int32) {
-        var output = Data()
-        var process: ShellProcess?
-        let code: Int32 = try await withCheckedThrowingContinuation { done in
-            do {
-                process = try ShellProcess(
-                    .init(executable: "/bin/sh", arguments: ["-c", script], environment: ["PATH": "/usr/bin:/bin", "TERM": "dumb"], cwd: "/"),
-                    columns: 91, rows: 17, cellWidth: 8, cellHeight: 16,
-                    onOutput: { output.append($0) }, onExit: { done.resume(returning: $0) })
-                if let input { process?.write(Data(input.utf8)) }
-            } catch {
-                done.resume(throwing: error)
-            }
-        }
-        _ = process
-        return (String(decoding: output, as: UTF8.self), code)
-    }
-
-    @Test func runsOnATerminalOfTheGivenSize() async throws {
-        let r = try await run("test -t 0 && stty size; pwd; exit 7")
-        #expect(r.output.replacingOccurrences(of: "\r\n", with: "\n") == "17 91\n/\n")
-        #expect(r.code == 7)
-    }
-
-    @Test func passesInputAndDeliversEverythingBeforeTheExitCode() async throws {
-        // Much more than one read, right before exiting: nothing may be lost.
-        let r = try await run("read line; echo \"got $line\"; seq 1 20000; exit 0", input: "hello\n")
-        #expect(r.output.contains("got hello"))
-        #expect(r.output.hasSuffix("20000\r\n"))
-        #expect(r.code == 0)
-    }
-
-    @Test func reportsTheSignalThatEndedIt() async throws {
-        let r = try await run("kill -TERM $$")
-        #expect(r.code == 128 + SIGTERM)
-    }
-}
-
 struct HostTests {
     @Test func refusesDestinationsSSHWouldReadAsOptions() {
         #expect(SSH.isValidDestination("me@devbox"))
@@ -332,5 +291,25 @@ struct HostTests {
         #expect(!SSH.isValidDestination("-oProxyCommand=evil"))
         #expect(!SSH.isValidDestination("host; rm -rf"))
         #expect(!SSH.isValidDestination(""))
+    }
+
+    @Test func readsWhatAMachineSaysAboutItself() {
+        let noise = "Welcome to the server\r\npassword: \r\n"
+        let said = Data((noise + "\u{1b}]7337;swiftty-host;Linux;x86_64;2990240\u{07}").utf8)
+        let machine = SSH.machine(in: said)
+        #expect(machine == SSH.Machine(system: "Linux", machine: "x86_64", installedBytes: 2990240))
+        #expect(machine?.platform == "linux-amd64")
+        #expect(SSH.machine(in: Data(noise.utf8)) == nil)
+        #expect(Backend.platform(system: "Linux", machine: "aarch64") == "linux-arm64")
+        #expect(Backend.platform(system: "Darwin", machine: "arm64") == "darwin-arm64")
+        #expect(Backend.platform(system: "FreeBSD", machine: "amd64") == nil)
+        #expect(Backend.platform(system: "Linux", machine: "riscv64") == nil)
+    }
+
+    @Test func remoteCommandSurvivesTheLoginShell() throws {
+        // What sshd does with it: hand the string to the login shell's -c.
+        let script = "printf '%s|' \"it's\" 'a \"b\"' $((1+1)); printf done"
+        let out = Subprocess.run("/bin/sh", ["-c", SSH.remoteCommand(script)])
+        #expect(out == "it's|a \"b\"|2|done")
     }
 }

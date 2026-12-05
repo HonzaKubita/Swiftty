@@ -1,0 +1,559 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// Shell is what a tab's shell knows: the folder, the variables, the aliases. The
+// backend holds it itself; there is no shell process behind a tab.
+type Shell struct {
+	Cwd       string
+	PrevCwd   string
+	Env       map[string]string
+	Aliases   map[string]string
+	Functions map[string]bool
+	LastExit  int
+	// Chosen says which program a name means when the PATH has several (Option-Tab).
+	Chosen map[string]string
+}
+
+func (s *Shell) home() string {
+	if h := s.Env["HOME"]; h != "" {
+		return h
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// absolute makes a path absolute against the shell's folder, with "~" as home.
+func (s *Shell) absolute(p string) string {
+	if p == "~" {
+		p = s.home()
+	} else if strings.HasPrefix(p, "~/") {
+		p = s.home() + p[1:]
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = s.Cwd + "/" + p
+	}
+	return filepath.Clean(p)
+}
+
+// abbreviated shortens the home folder to "~".
+func (s *Shell) abbreviated(p string) string {
+	h := s.home()
+	if h == "" || h == "/" {
+		return p
+	}
+	if p == h {
+		return "~"
+	}
+	if strings.HasPrefix(p, h+"/") {
+		return "~" + p[len(h):]
+	}
+	return p
+}
+
+// Span is a stretch of the typed text (in UTF-16 units), for coloring it in the prompt.
+type Span struct {
+	Loc  int    `json:"loc"`
+	Len  int    `json:"len"`
+	Kind string `json:"kind"` // command, option, string, variable, assignment, syntax
+}
+
+// Plan says how a line will run, without running it.
+type Plan struct {
+	// empty, run, builtin, assign, shell, notFound, incomplete
+	Action  string   `json:"action"`
+	Path    string   `json:"path,omitempty"`
+	Name    string   `json:"name,omitempty"`
+	Message string   `json:"message,omitempty"`
+	Argc    int      `json:"argc"`
+	Alias   string   `json:"alias,omitempty"`
+	Globbed int      `json:"globbed,omitempty"`
+	Names   []string `json:"names,omitempty"`
+	Spans   []Span   `json:"spans"`
+	// Every program with this name on the PATH, and which one will run.
+	Choices []string `json:"choices,omitempty"`
+	Choice  int      `json:"choice"`
+
+	args   []string
+	env    map[string]string
+	assign map[string]string
+}
+
+var builtins = map[string]bool{"cd": true, "export": true, "unset": true, "exit": true, "clear": true}
+
+// Words that only mean something inside a real shell.
+var shellWords = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields(`. source eval exec alias unalias setopt unsetopt function autoload typeset local
+		declare read for while until if case select repeat [[ (( { time fg bg jobs wait disown pushd popd dirs history
+		fc type whence where set builtin command noglob print trap ulimit umask bindkey compdef rehash hash let return
+		shift zmodload zstyle shopt`) {
+		shellWords[w] = true
+	}
+}
+
+type word struct {
+	text       string
+	pattern    string
+	hasGlob    bool
+	start, end int // rune indexes in the typed text
+	assignName string
+	valueStart int // byte index in text where the value starts
+}
+
+func isNameStart(r rune) bool {
+	return r == '_' || (r < 128 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'))
+}
+func isNameChar(r rune) bool { return isNameStart(r) || (r >= '0' && r <= '9') }
+func isName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if i == 0 && !isNameStart(r) || !isNameChar(r) {
+			return false
+		}
+	}
+	return true
+}
+
+type tokens struct {
+	words  []word
+	spans  []Span
+	stop   string // set when only a real shell can read the line: why
+	open   string // set when the line isn't finished: what is missing
+	offset []int  // UTF-16 offset of every rune, plus the end
+}
+
+// tokenize splits a line into words, stopping at the first thing only a real shell understands.
+func (s *Shell) tokenize(text string) tokens {
+	chars := []rune(text)
+	t := tokens{offset: make([]int, len(chars)+1)}
+	total := 0
+	for i, r := range chars {
+		t.offset[i] = total
+		if r > 0xFFFF {
+			total += 2
+		} else {
+			total++
+		}
+	}
+	t.offset[len(chars)] = total
+	span := func(from, to int, kind string) Span {
+		return Span{Loc: t.offset[from], Len: t.offset[to] - t.offset[from], Kind: kind}
+	}
+
+	var w *word
+	i := 0
+	begin := func() {
+		if w == nil {
+			w = &word{start: i}
+		}
+	}
+	literal := func(r rune) {
+		begin()
+		w.text += string(r)
+		if strings.ContainsRune(`*?[]\`, r) {
+			w.pattern += `\`
+		}
+		w.pattern += string(r)
+	}
+	literals := func(str string) {
+		begin()
+		for _, r := range str {
+			literal(r)
+		}
+	}
+	end := func() {
+		if w != nil {
+			w.end = i
+			t.words = append(t.words, *w)
+			w = nil
+		}
+	}
+	// At a "$": the variable's value and how many runes it took; 0 for a plain "$".
+	variable := func(at int) (string, int) {
+		next := at + 1
+		if next >= len(chars) {
+			return "", 0
+		}
+		if chars[next] == '?' {
+			return strconv.Itoa(s.LastExit), 2
+		}
+		if chars[next] == '{' {
+			for e := next + 1; e < len(chars); e++ {
+				if chars[e] == '}' {
+					name := string(chars[next+1 : e])
+					if !isName(name) {
+						return "", 0
+					}
+					return s.Env[name], e - at + 1
+				}
+			}
+			return "", 0
+		}
+		if !isNameStart(chars[next]) {
+			return "", 0
+		}
+		e := next
+		for e < len(chars) && isNameChar(chars[e]) {
+			e++
+		}
+		return s.Env[string(chars[next:e])], e - at
+	}
+	stop := func(reason string, length int) tokens {
+		to := i + length
+		if to > len(chars) {
+			to = len(chars)
+		}
+		t.spans = append(t.spans, span(i, to, "syntax"))
+		t.stop = reason
+		return t
+	}
+	next := func(r rune) bool { return i+1 < len(chars) && chars[i+1] == r }
+
+	for i < len(chars) {
+		c := chars[i]
+		switch {
+		case c == ' ' || c == '\t':
+			end()
+			i++
+		case c == '\n':
+			return stop("several lines", 1)
+		case c == '\\':
+			if i+1 >= len(chars) {
+				t.open = "Nothing after the backslash"
+				return t
+			}
+			literal(chars[i+1])
+			i += 2
+		case c == '\'':
+			closeAt := -1
+			for j := i + 1; j < len(chars); j++ {
+				if chars[j] == '\'' {
+					closeAt = j
+					break
+				}
+			}
+			if closeAt < 0 {
+				t.spans = append(t.spans, span(i, len(chars), "string"))
+				t.open = "Missing closing '"
+				return t
+			}
+			literals(string(chars[i+1 : closeAt]))
+			t.spans = append(t.spans, span(i, closeAt+1, "string"))
+			i = closeAt + 1
+		case c == '"':
+			begin()
+			open := i
+			j := i + 1
+			closed := false
+			var variables []Span
+			for j < len(chars) {
+				d := chars[j]
+				if d == '"' {
+					closed = true
+					break
+				}
+				if d == '\\' && j+1 < len(chars) && strings.ContainsRune("\"\\$`", chars[j+1]) {
+					literal(chars[j+1])
+					j += 2
+				} else if d == '`' || (d == '$' && j+1 < len(chars) && chars[j+1] == '(') {
+					i = j
+					return stop("command substitution", 1)
+				} else if value, n := variable(j); d == '$' && n > 0 {
+					literals(value)
+					variables = append(variables, span(j, j+n, "variable"))
+					j += n
+				} else {
+					literal(d)
+					j++
+				}
+			}
+			if closed {
+				t.spans = append(t.spans, span(open, j+1, "string"))
+			} else {
+				t.spans = append(t.spans, span(open, len(chars), "string"))
+			}
+			t.spans = append(t.spans, variables...)
+			if !closed {
+				t.open = `Missing closing "`
+				return t
+			}
+			i = j + 1
+		case c == '$':
+			if next('(') {
+				return stop("command substitution", 2)
+			}
+			if value, n := variable(i); n > 0 {
+				literals(value)
+				t.spans = append(t.spans, span(i, i+n, "variable"))
+				i += n
+			} else {
+				literal(c)
+				i++
+			}
+		case c == '`':
+			return stop("command substitution", 1)
+		case c == '|':
+			if next('|') {
+				return stop("a pipe", 2)
+			}
+			return stop("a pipe", 1)
+		case c == '&':
+			if next('&') {
+				return stop("several commands", 2)
+			}
+			return stop("a background job", 1)
+		case c == ';':
+			return stop("several commands", 1)
+		case c == '<' || c == '>':
+			return stop("redirection", 1)
+		case c == '(' || c == ')':
+			return stop("a subshell", 1)
+		case c == '*' || c == '?':
+			begin()
+			w.text += string(c)
+			w.pattern += string(c)
+			w.hasGlob = true
+			i++
+		case c == '~' && w == nil && (i+1 == len(chars) || strings.ContainsRune(" \t/", chars[i+1])):
+			literals(s.home())
+			i++
+		case c == '=' && w != nil && w.assignName == "" && isName(w.text) && string(chars[w.start:i]) == w.text:
+			// NAME= typed plainly (no quotes or variables in the name).
+			w.assignName = w.text
+			literal(c)
+			w.valueStart = len(w.text)
+			i++
+		default:
+			literal(c)
+			i++
+		}
+	}
+	end()
+	return t
+}
+
+// plan works out how a line will run.
+func (s *Shell) plan(text string) *Plan { return s.planExpanding(text, map[string]bool{}) }
+
+func (s *Shell) planExpanding(text string, expanded map[string]bool) *Plan {
+	t := s.tokenize(text)
+	p := &Plan{Spans: t.spans}
+	if p.Spans == nil {
+		p.Spans = []Span{}
+	}
+	if t.stop != "" {
+		p.Action, p.Message = "shell", t.stop
+		return p
+	}
+	if t.open != "" {
+		p.Action, p.Message = "incomplete", t.open
+		return p
+	}
+	if len(t.words) == 0 {
+		p.Action = "empty"
+		return p
+	}
+	chars := []rune(text)
+	wordSpan := func(w word, kind string) Span {
+		return Span{Loc: t.offset[w.start], Len: t.offset[w.end] - t.offset[w.start], Kind: kind}
+	}
+	// Whole-word colors go first, so quotes and variables inside them stay on top.
+	var front []Span
+
+	// NAME=value words in front set variables (for this command, or for good when alone).
+	assign := map[string]string{}
+	rest := t.words
+	for len(rest) > 0 && rest[0].assignName != "" {
+		assign[rest[0].assignName] = rest[0].text[rest[0].valueStart:]
+		p.Names = append(p.Names, rest[0].assignName)
+		front = append(front, wordSpan(rest[0], "assignment"))
+		rest = rest[1:]
+	}
+	if len(rest) == 0 {
+		p.Spans = append(front, p.Spans...)
+		p.Action, p.assign = "assign", assign
+		sort.Strings(p.Names)
+		return p
+	}
+	p.Names = nil
+	command := rest[0]
+	front = append(front, wordSpan(command, "command"))
+	for _, w := range rest[1:] {
+		if strings.HasPrefix(w.text, "-") {
+			front = append(front, wordSpan(w, "option"))
+		}
+	}
+	p.Spans = append(front, p.Spans...)
+
+	name := command.text
+	p.Name = name
+	typedPlainly := string(chars[command.start:command.end]) == name
+	if typedPlainly {
+		// An alias stands for the start of another line: plan that one.
+		if value, ok := s.Aliases[name]; ok && !expanded[name] && len(expanded) < 8 {
+			line := string(chars[:command.start]) + value + string(chars[command.end:])
+			expanded[name] = true
+			sub := s.planExpanding(line, expanded)
+			sub.Spans = p.Spans
+			if sub.Alias == "" {
+				sub.Alias = value
+			}
+			if sub.Action == "shell" {
+				sub.Message = "an alias that needs it"
+			}
+			return sub
+		}
+		if s.Functions[name] {
+			p.Action, p.Message = "shell", "a shell function"
+			return p
+		}
+		if shellWords[name] {
+			p.Action, p.Message = "shell", "a shell command"
+			return p
+		}
+	}
+
+	// File names for * and ?.
+	for _, w := range rest[1:] {
+		if w.hasGlob {
+			if matches := s.glob(w.pattern); len(matches) > 0 {
+				p.args = append(p.args, matches...)
+				p.Globbed += len(matches)
+				continue
+			}
+		}
+		p.args = append(p.args, w.text)
+	}
+	p.Argc = len(p.args)
+
+	if typedPlainly && builtins[name] {
+		p.Action = "builtin"
+		return p
+	}
+	env := map[string]string{}
+	for k, v := range s.Env {
+		env[k] = v
+	}
+	for k, v := range assign {
+		env[k] = v
+	}
+	p.env = env
+	if strings.Contains(name, "/") {
+		full := s.absolute(name)
+		info, err := os.Stat(full)
+		switch {
+		case err != nil:
+			p.Action, p.Message = "notFound", "No such file"
+		case info.IsDir() && len(p.args) == 0:
+			// A folder by itself: go there.
+			p.Action, p.Name, p.args = "builtin", "cd", []string{name}
+		case info.IsDir():
+			p.Action, p.Message = "notFound", "That is a folder"
+		case syscall.Access(full, 1) == nil:
+			p.Action, p.Path = "run", full
+		default:
+			p.Action, p.Message = "notFound", "Not a program (no permission to run it)"
+		}
+		return p
+	}
+	p.Choices = s.candidates(name, env["PATH"])
+	if len(p.Choices) == 0 {
+		p.Choices = nil
+		p.Action, p.Message = "notFound", "No program called "+name
+		return p
+	}
+	for i, c := range p.Choices {
+		if c == s.Chosen[name] {
+			p.Choice = i
+		}
+	}
+	p.Action, p.Path = "run", p.Choices[p.Choice]
+	return p
+}
+
+// cycle makes the next program with the line's command name the one that runs.
+func (s *Shell) cycle(text string) *Plan {
+	p := s.plan(text)
+	if p.Action == "run" && len(p.Choices) > 1 {
+		s.Chosen[p.Name] = p.Choices[(p.Choice+1)%len(p.Choices)]
+		p = s.plan(text)
+	}
+	return p
+}
+
+// candidates lists every runnable file called name in the PATH's folders, in PATH order.
+func (s *Shell) candidates(name, path string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, dir := range strings.Split(path, ":") {
+		if dir == "" {
+			dir = s.Cwd
+		} else if !strings.HasPrefix(dir, "/") {
+			dir = s.Cwd + "/" + dir
+		}
+		candidate := dir + "/" + name
+		info, err := os.Stat(candidate)
+		if err != nil || info.IsDir() || syscall.Access(candidate, 1) != nil {
+			continue
+		}
+		// The same file reached through two folders (a symlinked /bin) counts once.
+		realPath, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			realPath = candidate
+		}
+		if !seen[realPath] {
+			seen[realPath] = true
+			out = append(out, candidate)
+		}
+	}
+	return out
+}
+
+// glob lists the files a pattern with * or ? matches, relative when the pattern is.
+func (s *Shell) glob(pattern string) []string {
+	relative := !strings.HasPrefix(pattern, "/")
+	full := pattern
+	strip := 0
+	if relative {
+		prefix := ""
+		for _, r := range s.Cwd {
+			if strings.ContainsRune(`*?[]\`, r) {
+				prefix += `\`
+			}
+			prefix += string(r)
+		}
+		if !strings.HasSuffix(prefix, "/") {
+			prefix += "/"
+		}
+		full = prefix + pattern
+		strip = len(strings.TrimSuffix(s.Cwd, "/")) + 1
+	}
+	matches, err := filepath.Glob(full)
+	if err != nil {
+		return nil
+	}
+	// As in a shell, * doesn't match hidden files unless the pattern asks for them.
+	wantsHidden := strings.HasPrefix(filepath.Base(pattern), ".")
+	var out []string
+	for _, m := range matches {
+		if !wantsHidden && strings.HasPrefix(filepath.Base(m), ".") {
+			continue
+		}
+		if relative {
+			m = m[strip:]
+		}
+		out = append(out, m)
+	}
+	return out
+}

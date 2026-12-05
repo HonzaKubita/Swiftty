@@ -37,8 +37,8 @@ struct GeneralSettings: View {
                 }
             }
             Section("Shell") {
-                LabeledContent("Commands run by", value: "Swiftty itself")
-                Text("Swiftty reads the command line and starts programs directly. Lines it doesn't understand (pipes, loops, your zsh functions) run in zsh with the tab's folder and variables; ⌘Return runs any line that way.")
+                LabeledContent("Commands run by", value: "Swiftty's backend")
+                Text("A small backend reads the command line and starts programs directly, on this Mac and, once installed, on your servers over ssh. Lines it doesn't understand (pipes, loops, your shell's functions) run in zsh or bash with the tab's folder and variables; ⌘Return runs any line that way.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

@@ -7,8 +7,8 @@ struct CommandRecord: Identifiable, Hashable {
     let id = UUID()
     var command: String
     var startedAt: Date
-    /// True when the line was handed to zsh.
-    var viaZsh = false
+    /// The shell the line was handed to ("zsh"), when it didn't run directly.
+    var viaShell: String?
 }
 
 /// What Swiftty itself has to say about a command (a builtin's result, or why it didn't run).
@@ -16,6 +16,24 @@ struct BlockNote: Hashable {
     var symbol: String
     var text: String
     var isError = false
+
+    init(symbol: String, text: String, isError: Bool = false) {
+        self.symbol = symbol
+        self.text = text
+        self.isError = isError
+    }
+
+    init(_ note: BackendNote) {
+        text = note.text
+        isError = note.error
+        symbol = switch note.kind {
+        case "folder": "folder"
+        case "set": "equal.circle"
+        case "removed": "minus.circle"
+        case "variables": "list.bullet.rectangle"
+        default: note.error ? "exclamationmark.triangle" : "info.circle"
+        }
+    }
 }
 
 /// A finished command: its own native view in the block list.
@@ -25,21 +43,42 @@ struct CommandBlock: Identifiable, Hashable {
     var output: StyledText
     var exitCode: Int32?
     var duration: TimeInterval?
-    var viaZsh = false
+    var viaShell: String?
     var note: BlockNote?
 
     var failed: Bool { (exitCode ?? 0) != 0 }
 }
 
-/// One terminal. Swiftty is the shell: it keeps the folder and the environment, reads
-/// the command line itself and starts each program on its own pseudo-terminal. The
-/// engine reads what programs print, and the command blocks are built from it.
+/// What the backend says about its shell: the folder and the variables.
+struct ShellContext: Equatable {
+    var cwd = NSHomeDirectory()
+    var home = NSHomeDirectory()
+    var environment: [String: String] = [:]
+    var lastExitCode: Int32 = 0
+    /// The real shell lines are handed to when the backend can't run them itself.
+    var shellName = "zsh"
+}
+
+/// One terminal. The pane is the front half: it draws, and takes typing. The shell is
+/// a swiftty-backend process, on this Mac or on a server over ssh, which keeps the
+/// folder and the variables, reads command lines and runs programs. The engine reads
+/// what programs print, and the command blocks are built from it.
 @MainActor
 @Observable
 final class PaneModel {
+    /// The backend offered for a server that doesn't have it yet.
+    struct Offer: Equatable {
+        var host: String
+        var system: String
+        var bytes: Int
+    }
+
     enum Status: Equatable {
-        case starting   // reading the user's environment
+        case starting              // the backend is reading the user's environment
         case live
+        case connecting(String)    // on the way to another machine: what is happening
+        case offer(Offer)          // waiting for "install the backend there?"
+        case failed(String)
     }
 
     enum ShellState: Equatable {
@@ -53,21 +92,30 @@ final class PaneModel {
         case terminal  // the whole grid, for full-screen programs
     }
 
-    /// Called once when the tab should close (`exit`, or the command it was opened for ended).
+    /// Called once when the tab should close (`exit`, or the ssh it was opened for ended).
     @ObservationIgnored var onExit: (() -> Void)?
 
-    private(set) var status: Status = .starting
+    private(set) var status: Status = .starting {
+        didSet {
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_TRACE"] != nil, status != oldValue {
+                FileHandle.standardError.write(Data("STATUS \(status) remote=\(remote) \(Thread.callStackSymbols.dropFirst(1).prefix(4).map { $0.split(separator: " ").dropFirst(3).first.map(String.init) ?? "" })\n".utf8))
+            }
+            #endif
+        }
+    }
     private(set) var shellState: ShellState = .prompt
     private(set) var isAlternateScreen = false
     private(set) var title = ""
-    /// The folder, environment, aliases: everything a shell process would hold.
-    private(set) var context: ShellContext
+    private(set) var context = ShellContext()
     /// What the plugins' probes printed after the last command (see `ShellReport`).
     private(set) var shellValues: [String: String] = [:]
     private(set) var blocks: [CommandBlock] = []
     private(set) var running: CommandRecord?
     /// Rows the live block shows for the running command.
     private(set) var liveRows = 1
+    /// True once the backend runs on the other machine (not just ssh in a local tab).
+    private(set) var isRemote = false
     var promptText = ""
     /// ⇧⌘E: the environment list is showing.
     var showingEnvironment = false
@@ -83,30 +131,51 @@ final class PaneModel {
         var values = shellValues
         values["core.home"] = context.home
         values["core.path"] = context.environment["PATH"]
-        return ShellSnapshot(cwd: context.cwd, home: context.home, isLocal: true,
+        return ShellSnapshot(cwd: context.cwd, home: context.home, isLocal: !isRemote,
                              lastExitCode: blocks.last?.exitCode, values: values)
+    }
+
+    /// The files of the machine the shell is on, for completion.
+    var files: ShellHost {
+        guard let backend else { return .local }
+        return ShellHost(id: hostID, isLocal: !isRemote, list: { directory, prefix, limit in
+            guard let entries = await backend.ask(BackendRequest(op: "list", dir: directory, prefix: prefix, limit: limit))?.entries
+            else { return nil }
+            return entries.map { DirectoryEntry(name: $0.n, isDirectory: $0.d, isExecutable: $0.x) }
+        }, names: { directories in
+            await backend.ask(BackendRequest(op: "names", dirs: directories))?.names
+        })
     }
 
     @ObservationIgnored let terminalView: TerminalView
     @ObservationIgnored private(set) var engine: TerminalEngine?
-    @ObservationIgnored private var process: ShellProcess?
+    /// The backend the tab talks to now.
+    @ObservationIgnored private var backend: BackendConnection?
+    @ObservationIgnored private let startDirectory: String?
     @ObservationIgnored private var grid: (columns: Int, rows: Int, cellWidth: Int, cellHeight: Int)?
     @ObservationIgnored weak var promptView: NSView?
     @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
     @ObservationIgnored private var probeRound = 0
-    /// For a tab opened on another machine: where ssh connects as soon as the tab is ready.
-    @ObservationIgnored private var sshDestination: String?
-    @ObservationIgnored private var closesAfterInitialCommand = false
-    /// Where zsh leaves its state after a line run there.
-    @ObservationIgnored private let stateFolder = NSTemporaryDirectory() + "swiftty-\(UUID().uuidString)"
+    @ObservationIgnored private var hostID = HostModel.localId
+
+    // Another machine: the tab starts on this Mac's backend, which runs the ssh that connects.
+    @ObservationIgnored private let destination: String?
+    @ObservationIgnored private let hostName: String
+    private enum Remote { case none, waiting, detecting, plainSSH, switching }
+    @ObservationIgnored private var remote = Remote.none
+    @ObservationIgnored private var detectOutput = Data()
+    @ObservationIgnored private var machine: SSH.Machine?
+    @ObservationIgnored private var remoteCandidate: BackendConnection?
 
     /// Horizontal space around output: list padding + card padding.
     static let outputInset: CGFloat = 26
 
-    init(cwd: String? = nil, ssh destination: String? = nil) {
-        context = ShellContext(cwd: cwd ?? NSHomeDirectory(), environment: [:])
-        sshDestination = destination
-        closesAfterInitialCommand = destination != nil
+    /// - Parameter destination: what ssh is given to reach the tab's machine; nil for this Mac.
+    init(cwd: String? = nil, ssh destination: String? = nil, hostName: String = "") {
+        startDirectory = cwd
+        self.destination = destination
+        self.hostName = hostName.isEmpty ? (destination ?? "") : hostName
+        remote = destination == nil ? .none : .waiting
         terminalView = TerminalView()
         terminalView.terminalDelegate = self
         terminalView.sizesGridToBounds = false
@@ -115,55 +184,118 @@ final class PaneModel {
         engine?.onTitleChanged = { [weak self] t in self?.title = t }
         engine?.onBell = { NSSound.beep() }
         // Programs ask the terminal things (cursor position, colors): answer them.
-        engine?.onReply = { [weak self] data in self?.process?.write(data) }
+        engine?.onReply = { [weak self] data in self?.backend?.type(data) }
         terminalView.engine = engine
         configureTerminalView()
         applyTheme()
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.applyTheme() }
         }
-        Task { [weak self] in
-            let startup = await Zsh.startup.value
-            self?.ready(startup)
+        startLocalBackend()
+    }
+
+    // MARK: The backend
+
+    private func startLocalBackend() {
+        guard let binary = Backend.binary(for: Backend.localPlatform) else {
+            status = .failed("Swiftty's backend is missing from the app.")
+            return
+        }
+        do {
+            backend = try connect(executable: binary.path, arguments: [], cwd: destination == nil ? startDirectory : nil)
+        } catch {
+            status = .failed("Swiftty's backend didn't start: \(error.localizedDescription)")
         }
     }
 
-    // MARK: Starting and stopping
-
-    /// The user's environment is known: the tab can run commands.
-    private func ready(_ startup: Zsh.Snapshot) {
-        context.environment = startup.environment
-        context.aliases = startup.aliases
-        context.functions = startup.functions
-        status = .live
-        refreshProbes()
-        runInitialCommand()
+    /// Start a backend and ask it to get ready. Its words reach `heard` with the connection they came from.
+    private func connect(executable: String, arguments: [String], cwd: String?) throws -> BackendConnection {
+        let box = ConnectionBox()
+        let connection = try BackendConnection(executable: executable, arguments: arguments) { [weak self] event in
+            if let self, let connection = box.connection { self.heard(event, from: connection) }
+        }
+        box.connection = connection
+        connection.send(BackendRequest(op: "init", cwd: cwd, lang: Backend.language))
+        return connection
     }
 
-    private func runInitialCommand() {
-        guard status == .live, grid != nil, shellState == .prompt else { return }
-        if let destination = sshDestination {
-            sshDestination = nil
-            // Started directly, not through the command line: the name is never read as syntax.
-            spawn(ShellProcess.Launch(executable: "/usr/bin/ssh", arguments: ["--", destination],
-                                      environment: context.environment, cwd: context.cwd),
-                  record: CommandRecord(command: "ssh " + destination, startedAt: Date()))
+    private final class ConnectionBox: @unchecked Sendable { weak var connection: BackendConnection? }
+
+    private func heard(_ event: BackendConnection.Event, from connection: BackendConnection) {
+        if connection === remoteCandidate {
+            heardFromCandidate(event)
+            return
+        }
+        guard connection === backend else { return }
+        switch event {
+        case .output(let data):
+            receive(data)
+        case .message(let message):
+            switch message.ev {
+            case "state": apply(state: message)
+            case "ready": ready()
+            case "exit": finished(code: message.code ?? -1)
+            default: break
+            }
+        case .closed(let said):
+            backend = nil
+            running = nil
+            shellState = .prompt
+            let what = isRemote ? "The connection to \(hostName) ended." : "Swiftty's backend stopped."
+            status = .failed(said.isEmpty ? what : what + "\n" + said)
+        }
+    }
+
+    private func apply(state message: BackendMessage) {
+        var next = context
+        if let cwd = message.cwd { next.cwd = cwd }
+        if let home = message.home { next.home = home }
+        if let env = message.env { next.environment = env }
+        if let shell = message.shell { next.shellName = shell }
+        if let last = message.lastExit { next.lastExitCode = last }
+        guard next != context else { return }
+        let moved = next.cwd != context.cwd || next.environment != context.environment
+        context = next
+        if moved, shellState == .prompt { refreshProbes() }
+    }
+
+    /// The backend knows the user's environment: the tab can run commands.
+    private func ready() {
+        if remote == .waiting {
+            status = .connecting("Connecting to \(hostName)…")
+        } else {
+            status = .live
+            refreshProbes()
+        }
+        kick()
+    }
+
+    /// Do what was waiting for the backend and the pane's size: connect, or the debug script.
+    private func kick() {
+        guard grid != nil, shellState == .prompt, backend != nil else { return }
+        if remote == .waiting, case .connecting = status, let destination {
+            remote = .detecting
+            detectOutput = Data()
+            execute(SSH.detectCommand(destination), shown: "ssh " + destination)
             return
         }
         #if DEBUG
-        DebugAutorun.next(for: self)
+        if status == .live { DebugAutorun.next(for: self) }
         #endif
     }
 
     /// The tab is closing: end what runs in it.
     func stop() {
         onExit = nil
-        process?.terminate()
-        try? FileManager.default.removeItem(atPath: stateFolder)
+        backend?.close()
+        remoteCandidate?.close()
+        backend = nil
+        remoteCandidate = nil
     }
 
     private func receive(_ data: Data) {
         guard let engine else { return }
+        if remote == .detecting, detectOutput.count < 1 << 16 { detectOutput.append(data) }
         engine.write(data)
         noteScreen()
         terminalView.refresh()
@@ -179,50 +311,189 @@ final class PaneModel {
         }
     }
 
-    /// Send bytes to the running program.
-    private func send(_ data: Data?) {
-        if let data { process?.write(data) }
+    // MARK: Another machine
+
+    /// The connecting ssh ended: it said what the machine is.
+    private func connected(code: Int32) {
+        guard let destination else { return }
+        guard code == 0 else {
+            // What ssh said stays in its block; the tab is this Mac's until it is closed.
+            remote = .none
+            status = .live
+            return
+        }
+        machine = SSH.machine(in: detectOutput)
+        guard let machine, let platform = machine.platform, let binary = Backend.binary(for: platform) else {
+            // A machine Swiftty has no backend for: its own shell, in the tab.
+            plainSSH()
+            return
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: binary.path)[.size] as? Int) ?? 0
+        if machine.installedBytes == size {
+            startRemoteBackend()
+        } else if machine.installedBytes > 0 {
+            // It has the backend of another build: replace it (the user said yes once).
+            install(binary, on: destination)
+        } else {
+            status = .offer(Offer(host: hostName, system: machine.description, bytes: size))
+            updateFocus()
+            #if DEBUG
+            // SWIFTTY_DEBUG_OFFER=accept|decline: answer the question after a moment.
+            if let answer = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_OFFER"] {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(3))
+                    if answer == "accept" { self?.acceptOffer() } else { self?.declineOffer() }
+                }
+            }
+            #endif
+        }
+    }
+
+    /// Yes to "install the backend there?".
+    func acceptOffer() {
+        guard case .offer = status, let destination, let platform = machine?.platform,
+              let binary = Backend.binary(for: platform) else { return }
+        install(binary, on: destination)
+    }
+
+    /// No: the machine's own shell, in the tab.
+    func declineOffer() {
+        guard case .offer = status else { return }
+        plainSSH()
+    }
+
+    private func install(_ binary: URL, on destination: String) {
+        status = .connecting("Installing Swiftty's backend on \(hostName)…")
+        Task { [weak self] in
+            let problem = await SSH.install(binary, on: destination)
+            guard let self, self.backend != nil else { return }
+            if let problem {
+                self.note("ssh " + destination, BlockNote(symbol: "exclamationmark.triangle",
+                                                          text: "Couldn't install the backend: \(problem)", isError: true))
+                self.plainSSH()
+            } else {
+                self.startRemoteBackend()
+            }
+        }
+    }
+
+    private func startRemoteBackend() {
+        guard let destination else { return }
+        remote = .switching
+        status = .connecting("Starting Swiftty's backend on \(hostName)…")
+        do {
+            remoteCandidate = try connect(executable: SSH.executable, arguments: SSH.backendCommand(destination), cwd: nil)
+        } catch {
+            plainSSH()
+        }
+    }
+
+    private func heardFromCandidate(_ event: BackendConnection.Event) {
+        guard let candidate = remoteCandidate, let destination else { return }
+        switch event {
+        case .message(let message) where message.ev == "state":
+            // The other machine's folder and variables replace this Mac's.
+            context = ShellContext()
+            backend?.close()
+            backend = candidate
+            remoteCandidate = nil
+            isRemote = true
+            hostID = "ssh:" + destination
+            apply(state: message)
+        case .closed(let said):
+            remoteCandidate = nil
+            note("ssh " + destination, BlockNote(symbol: "exclamationmark.triangle",
+                                                 text: "The backend on \(hostName) didn't start" + (said.isEmpty ? "." : ": " + said), isError: true))
+            plainSSH()
+        default:
+            break
+        }
+    }
+
+    /// Fall back to the machine's own shell: plain ssh, running in this Mac's tab.
+    private func plainSSH() {
+        guard let destination else { return }
+        remote = .plainSSH
+        status = .live
+        execute([SSH.executable] + SSH.options(interactive: true) + ["--", destination], shown: "ssh " + destination)
     }
 
     // MARK: Running commands
 
-    /// Run the prompt's text. Returns false when it stays in the prompt (the line can't
-    /// run as it is; the prompt says why).
-    /// - Parameter inZsh: hand the whole line to zsh, whatever it is (⌘Return).
-    @discardableResult
-    func submit(_ text: String, inZsh: Bool = false) -> Bool {
-        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard status == .live, shellState == .prompt, grid != nil else { return false }
-        guard !line.isEmpty else { return true }
-        let plan = inZsh ? NativeShell.Plan(action: .zsh(reason: "")) : NativeShell.plan(line, state: context)
-        switch plan.action {
-        case .empty:
-            return true
-        case .incomplete, .notFound:
-            NSSound.beep()
-            return false
-        case .assign(let values):
-            accept(line)
-            context.environment.merge(values) { $1 }
-            note(line, BlockNote(symbol: "equal.circle", text: "Set " + values.keys.sorted().joined(separator: ", ")))
-        case .builtin(let name, let arguments):
-            accept(line)
-            runBuiltin(name, arguments, line: line)
-        case .run(let path, let arguments, let environment):
-            accept(line)
-            var environment = environment
-            environment["PWD"] = context.cwd
-            spawn(ShellProcess.Launch(executable: path, arguments: arguments, environment: environment, cwd: context.cwd),
-                  record: CommandRecord(command: line, startedAt: Date()))
-        case .zsh:
-            accept(line)
-            Zsh.prepare(stateFolder: stateFolder)
-            var environment = context.environment
-            environment["PWD"] = context.cwd
-            spawn(Zsh.launch(line, stateFolder: stateFolder, environment: environment, cwd: context.cwd),
-                  record: CommandRecord(command: line, startedAt: Date(), viaZsh: true))
+    private var size: BackendRequest {
+        BackendRequest(op: "", cols: grid?.columns, rows: grid?.rows,
+                       xpx: (grid?.columns ?? 0) * (grid?.cellWidth ?? 0), ypx: (grid?.rows ?? 0) * (grid?.cellHeight ?? 0))
+    }
+
+    /// How a line would run. The answer may come after the text has changed again.
+    func plan(_ text: String, cycle: Bool = false, reply: @escaping @MainActor (ShellPlan) -> Void) {
+        guard status == .live, let backend, !text.trimmingCharacters(in: .whitespaces).isEmpty else {
+            reply(ShellPlan())
+            return
         }
-        return true
+        backend.request(BackendRequest(op: cycle ? "cycle" : "plan", text: text)) { reply($0?.plan ?? ShellPlan()) }
+    }
+
+    /// Run the prompt's text. `done` hears false when it stays in the prompt (the line
+    /// can't run as it is; the prompt says why).
+    /// - Parameter inShell: hand the whole line to the real shell, whatever it is (⌘Return).
+    func submit(_ text: String, inShell: Bool = false, done: (@MainActor (Bool) -> Void)? = nil) {
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard status == .live, shellState == .prompt, grid != nil, let backend else { done?(false); return }
+        guard !line.isEmpty else { done?(true); return }
+        var request = size
+        request.op = "run"
+        request.text = line
+        request.shell = inShell
+        backend.request(request) { [weak self] message in
+            guard let self, let message else { done?(false); return }
+            switch message.result {
+            case "started":
+                self.accept(line)
+                self.began(CommandRecord(command: line, startedAt: Date(), viaShell: message.viaShell == true ? self.context.shellName : nil))
+            case "note":
+                self.accept(line)
+                if let said = message.note { self.note(line, BlockNote(said)) }
+            case "variables":
+                self.accept(line)
+                self.showingEnvironment = true
+                self.note(line, BlockNote(symbol: "list.bullet.rectangle", text: "\(self.context.environment.count) variables"))
+            case "clear":
+                self.accept(line)
+                self.clearScreen()
+                self.commandEnded()
+            case "exit":
+                self.accept(line)
+                let onExit = self.onExit
+                self.onExit = nil
+                onExit?()
+            case "empty":
+                break
+            default:
+                NSSound.beep()
+                done?(false)
+                return
+            }
+            done?(true)
+        }
+    }
+
+    /// Start a program by its arguments, past the command line (the ssh that connects).
+    private func execute(_ argv: [String], shown: String) {
+        guard let backend else { return }
+        var request = size
+        request.op = "exec"
+        request.argv = argv
+        backend.request(request) { [weak self] message in
+            guard let self, let message else { return }
+            if message.result == "started" {
+                self.began(CommandRecord(command: shown, startedAt: Date()))
+            } else {
+                self.remote = .none
+                self.status = .live
+                self.note(shown, BlockNote(message.note ?? BackendNote(kind: "error", text: "Couldn't start ssh", error: true)))
+            }
+        }
     }
 
     private func accept(_ line: String) {
@@ -230,96 +501,28 @@ final class PaneModel {
         promptText = ""
     }
 
-    /// A block for something Swiftty did itself, with no program behind it.
+    /// A block for something that ran no program.
     private func note(_ line: String, _ note: BlockNote) {
-        context.lastExitCode = note.isError ? 1 : 0
         blocks.append(CommandBlock(id: UUID(), command: line, output: StyledText(),
                                    exitCode: note.isError ? 1 : 0, note: note))
         commandEnded()
     }
 
-    private func runBuiltin(_ name: String, _ arguments: [String], line: String) {
-        switch name {
-        case "cd":
-            let target = arguments.first ?? "~"
-            if target == "-", context.previousCwd == nil {
-                note(line, BlockNote(symbol: "folder.badge.questionmark", text: "No earlier folder to go back to", isError: true))
-                return
-            }
-            let path = target == "-" ? context.previousCwd! : context.absolute(target)
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue else {
-                note(line, BlockNote(symbol: "folder.badge.questionmark", text: "No folder at \(shell.abbreviated(path))", isError: true))
-                return
-            }
-            guard FileManager.default.isExecutableFile(atPath: path) else {
-                note(line, BlockNote(symbol: "lock", text: "No permission to open \(shell.abbreviated(path))", isError: true))
-                return
-            }
-            if path != context.cwd {
-                context.previousCwd = context.cwd
-                context.cwd = path
-            }
-            note(line, BlockNote(symbol: "folder", text: shell.abbreviated(path)))
-        case "export":
-            var names: [String] = []
-            for argument in arguments {
-                guard let eq = argument.firstIndex(of: "=") else { continue }
-                let key = String(argument[..<eq])
-                guard NativeShell.isName(key) else {
-                    note(line, BlockNote(symbol: "exclamationmark.triangle", text: "\(key) can't be a variable's name", isError: true))
-                    return
-                }
-                context.environment[key] = String(argument[argument.index(after: eq)...])
-                names.append(key)
-            }
-            if arguments.isEmpty {
-                showingEnvironment = true
-                note(line, BlockNote(symbol: "list.bullet.rectangle", text: "\(context.environment.count) variables"))
-            } else {
-                note(line, BlockNote(symbol: "equal.circle", text: names.isEmpty ? "Nothing to set" : "Set " + names.joined(separator: ", ")))
-            }
-        case "unset":
-            let known = arguments.filter { context.environment[$0] != nil }
-            for key in known { context.environment[key] = nil }
-            note(line, BlockNote(symbol: "minus.circle", text: known.isEmpty ? "Nothing to remove" : "Removed " + known.joined(separator: ", ")))
-        case "clear":
-            clearScreen()
-            commandEnded()
-        case "exit":
-            let onExit = onExit
-            self.onExit = nil
-            onExit?()
-        default:
-            break
-        }
-    }
-
-    /// Start a program for the command line `record`, on a new pseudo-terminal.
-    private func spawn(_ launch: ShellProcess.Launch, record: CommandRecord) {
-        guard let engine, let grid else { return }
+    /// The backend started a program: what it prints from here is this command's output.
+    private func began(_ record: CommandRecord) {
         terminalView.scrollToBottom()
-        // Mark where this command's output starts, the way a shell's integration would.
-        engine.write(Data("\u{1b}]133;A\u{07}\u{1b}]133;B\u{07}\r\n\u{1b}]133;C\u{07}".utf8))
-        do {
-            process = try ShellProcess(
-                launch, columns: grid.columns, rows: grid.rows, cellWidth: grid.cellWidth, cellHeight: grid.cellHeight,
-                onOutput: { [weak self] in self?.receive($0) },
-                onExit: { [weak self] in self?.finished(record, code: $0) })
-            running = record
-            liveRows = 1
-            shellState = .running
-        } catch {
-            engine.write(Data("\u{1b}]133;D;126\u{07}".utf8))
-            note(record.command, BlockNote(symbol: "exclamationmark.triangle", text: String(describing: error), isError: true))
-        }
+        // Mark where the output starts, the way a shell's integration would.
+        engine?.write(Data("\u{1b}]133;A\u{07}\u{1b}]133;B\u{07}\r\n\u{1b}]133;C\u{07}".utf8))
+        running = record
+        liveRows = 1
+        shellState = .running
         configureTerminalView()
         updateFocus()
     }
 
     /// The program ended: its output becomes a block.
-    private func finished(_ record: CommandRecord, code: Int32) {
-        process = nil
+    private func finished(code: Int32) {
+        guard let record = running else { return }
         if let engine {
             // Undo what the program may have left switched on (full screen, mouse, hidden cursor).
             // (Leaving the full screen also moves the cursor back, so only when it is on.)
@@ -332,65 +535,61 @@ final class PaneModel {
         engine?.write(Data((String(repeating: " ", count: max((grid?.columns ?? 80) - 1, 1)) + "\r\u{1b}[K").utf8))
         noteScreen()
 
-        if record.viaZsh, let snapshot = Zsh.read(stateFolder: stateFolder) { adopt(snapshot) }
-        context.lastExitCode = code
-        blocks.append(CommandBlock(id: record.id, command: record.command, output: output, exitCode: code,
-                                   duration: Date().timeIntervalSince(record.startedAt), viaZsh: record.viaZsh))
+        let phase = remote
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_TRACE"] != nil {
+            FileHandle.standardError.write(Data("FINISHED \(record.command) code=\(code) phase=\(phase) output=\(output.plainText.prefix(120))\n".utf8))
+        }
+        #endif
+        // Connecting quietly leaves no block behind; only a failed attempt shows what ssh said.
+        if !(phase == .detecting && code == 0) {
+            blocks.append(CommandBlock(id: record.id, command: record.command, output: output, exitCode: code,
+                                       duration: Date().timeIntervalSince(record.startedAt), viaShell: record.viaShell))
+        }
         running = nil
         shellState = .prompt
         configureTerminalView()
         terminalView.refresh()
         updateFocus()
-        if closesAfterInitialCommand {
-            closesAfterInitialCommand = false
-            // A tab opened for one command (ssh to a machine) goes with it, unless it failed.
+        switch phase {
+        case .detecting:
+            connected(code: code)
+        case .plainSSH:
+            remote = .none
+            // A tab that was the other machine's shell goes with it, unless it failed.
             if code == 0, let onExit {
                 self.onExit = nil
                 onExit()
-                return
             }
-        }
-        commandEnded()
-    }
-
-    /// Take over what a line run in zsh changed: its folder, variables, aliases and functions.
-    private func adopt(_ snapshot: Zsh.Snapshot) {
-        context.environment = snapshot.environment
-        context.aliases = snapshot.aliases
-        context.functions = snapshot.functions
-        if let cwd = snapshot.cwd, cwd != context.cwd, FileManager.default.fileExists(atPath: cwd) {
-            context.previousCwd = context.cwd
-            context.cwd = cwd
+        default:
+            commandEnded()
         }
     }
 
     private func commandEnded() {
-        closesAfterInitialCommand = false
         refreshProbes()
         #if DEBUG
-        DebugAutorun.next(for: self)
+        if status == .live { DebugAutorun.next(for: self) }
         #endif
     }
 
     /// Ask the plugins' probes about the folder and environment as they are now.
     private func refreshProbes() {
+        guard let backend, status == .live || remote == .switching else { return }
         probeRound += 1
         let round = probeRound
         let probes = PluginRegistry.shared.probes
-        let cwd = context.cwd
-        var environment = context.environment
-        environment["PWD"] = cwd
-        Task { [weak self] in
-            let values = await ShellReport.run(probes: probes, cwd: cwd, environment: environment)
-            guard let self, round == self.probeRound, values != self.shellValues else { return }
-            self.shellValues = values
+        guard !probes.isEmpty else { return }
+        backend.request(BackendRequest(op: "sh", script: ShellReport.script(probes: probes))) { [weak self] message in
+            guard let self, round == self.probeRound, let out = message?.out else { return }
+            let values = ShellReport.decode(Data(out.utf8))
+            if values != self.shellValues { self.shellValues = values }
         }
     }
 
-    /// Set a variable from outside the command line (the environment list).
+    /// Set or remove a variable from outside the command line (the environment list).
     func setVariable(_ name: String, to value: String?) {
-        context.environment[name] = value
-        refreshProbes()
+        backend?.send(BackendRequest(op: "setenv", name: name, value: value))
     }
 
     // MARK: Terminal view
@@ -454,7 +653,7 @@ final class PaneModel {
     }
 
     func focus() {
-        if usesNativePrompt && shellState == .prompt, let promptView, let window = promptView.window {
+        if usesNativePrompt && shellState == .prompt && status == .live, let promptView, let window = promptView.window {
             window.makeFirstResponder(promptView)
         } else if let window = terminalView.window {
             window.makeFirstResponder(terminalView)
@@ -465,13 +664,7 @@ final class PaneModel {
 
     /// Run a finished block's command again, the way it ran before.
     func rerun(_ block: CommandBlock) {
-        submit(block.command, inZsh: block.viaZsh)
-    }
-
-    /// ⌃C and friends typed in the prompt while nothing runs there: nothing to send.
-    func sendControl(_ letter: Character) {
-        guard let ascii = letter.asciiValue else { return }
-        send(Data([ascii & 0x1F]))
+        submit(block.command, inShell: block.viaShell != nil)
     }
 
     /// ⌘K: remove the blocks and clear the terminal.
@@ -499,23 +692,32 @@ final class PaneModel {
 
 extension PaneModel: TerminalViewDelegate {
     func terminalView(_ view: TerminalView, send data: Data) {
-        send(data)
+        // While the install question is up, Return and Escape answer it.
+        if case .offer = status {
+            if data == Data([0x0D]) { acceptOffer() } else if data == Data([0x1B]) { declineOffer() }
+            return
+        }
+        if shellState == .running { backend?.type(data) }
     }
 
     func terminalView(_ view: TerminalView, paste text: String) {
-        send(engine?.encode(paste: text))
+        if shellState == .running, let data = engine?.encode(paste: text) { backend?.type(data) }
     }
 
     func terminalView(_ view: TerminalView, didResizeTo columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
         grid = (columns, rows, cellWidth, cellHeight)
         engine?.resize(columns: columns, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight)
-        process?.resize(columns: columns, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight)
-        runInitialCommand()
+        if shellState == .running {
+            var request = size
+            request.op = "resize"
+            backend?.send(request)
+        }
+        kick()
         terminalView.refresh()
     }
 
     func terminalViewFocusChanged(_ view: TerminalView, focused: Bool) {
-        send(engine?.encode(focused: focused))
+        if shellState == .running, let data = engine?.encode(focused: focused) { backend?.type(data) }
     }
 }
 
@@ -535,29 +737,31 @@ enum DebugAutorun {
     static var queue: [String]? = ProcessInfo.processInfo.environment["SWIFTTY_AUTORUN"]?
         .components(separatedBy: ";;").filter { !$0.isEmpty }
     static weak var owner: PaneModel?
-    static var submittedAtBlockCount = -1
+    static var busy = false
 
     static func next(for pane: PaneModel) {
-        guard var q = queue, !q.isEmpty else { return }
+        guard var q = queue, !q.isEmpty, !busy else { return }
         if owner == nil { owner = pane }
-        guard owner === pane else { return }
-        // One command at a time: wait until the previous one has finished.
-        guard pane.blocks.count > submittedAtBlockCount else { return }
-        submittedAtBlockCount = pane.blocks.count
+        guard owner === pane, pane.shellState == .prompt else { return }
+        busy = true
         pane.terminalView.window?.makeKeyAndOrderFront(nil)
         let cmd = q.removeFirst()
         queue = q
         Task {
             try? await Task.sleep(for: .milliseconds(400))
-            // "zsh!line" runs the line in zsh, as ⌘Return does.
-            if cmd.hasPrefix("zsh!") {
-                pane.submit(String(cmd.dropFirst(4)), inZsh: true)
-            } else if !pane.submit(cmd) {
-                // Refused (no such program): leave it in the prompt, as typing it would.
-                pane.promptText = cmd
-                submittedAtBlockCount = -1
-                next(for: pane)
+            // "zsh!line" runs the line in the shell, as ⌘Return does; "cycle!line" presses ⌥Tab on it first.
+            let inShell = cmd.hasPrefix("zsh!")
+            let cycle = cmd.hasPrefix("cycle!")
+            let line = inShell ? String(cmd.dropFirst(4)) : cycle ? String(cmd.dropFirst(6)) : cmd
+            let run = {
+                pane.submit(line, inShell: inShell) { accepted in
+                    busy = false
+                    // Refused (no such program): leave it in the prompt, as typing it would.
+                    if !accepted { pane.promptText = line }
+                    if pane.shellState == .prompt { next(for: pane) }
+                }
             }
+            if cycle { pane.plan(line, cycle: true) { _ in run() } } else { run() }
         }
     }
 }

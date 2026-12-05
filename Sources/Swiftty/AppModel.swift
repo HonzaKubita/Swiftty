@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// One tab: Swiftty's shell on this Mac, or ssh to another machine running in it.
+/// One tab: a shell kept by Swiftty's backend, on this Mac or on another machine.
 @MainActor
 @Observable
 final class TabModel: Identifiable, Hashable {
@@ -15,7 +15,7 @@ final class TabModel: Identifiable, Hashable {
 
     init(host: HostModel, cwd: String?) {
         self.host = host
-        pane = PaneModel(cwd: host.isLocal ? cwd : nil, ssh: host.destination)
+        pane = PaneModel(cwd: host.isLocal ? cwd : nil, ssh: host.destination, hostName: host.name)
     }
 
     /// What the tab is called: its custom name, else the running command, the folder, or the title.
@@ -83,7 +83,9 @@ final class WindowState {
 
     @discardableResult
     func newTab(on host: HostModel) -> TabModel {
-        let cwd = selectedTab.flatMap { $0.host.id == host.id && !$0.pane.cwd.isEmpty ? $0.pane.cwd : nil }
+        // Next to a tab on this Mac, start in its folder. (Another machine's folder is only
+        // known once the backend runs there.)
+        let cwd = selectedTab.flatMap { $0.host.id == host.id && host.isLocal ? $0.pane.cwd : nil }
         let tab = TabModel(host: host, cwd: cwd)
         tab.pane.onExit = { [weak self, weak tab] in
             if let self, let tab { self.remove(tab) }

@@ -27,7 +27,10 @@ struct PaneView: View {
                 TerminalHost(pane: pane)
             }
 
-            if pane.usesNativePrompt, let controller {
+            if pane.status != .live && pane.status != .starting {
+                ConnectionBar(pane: pane)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+            } else if pane.usesNativePrompt, let controller {
                 PromptBar(pane: pane, controller: controller)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -122,7 +125,7 @@ struct BlockCard: View {
                         .textSelection(.enabled)
                 }
                 Spacer(minLength: 12)
-                if block.viaZsh { ZshBadge() }
+                if let shell = block.viaShell { ShellBadge(name: shell) }
                 BlockBadge(exitCode: block.exitCode, duration: block.duration)
             }
             if !block.output.isEmpty {
@@ -158,7 +161,7 @@ struct LiveBlockCard: View {
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .lineLimit(2)
                 Spacer(minLength: 12)
-                if record.viaZsh { ZshBadge() }
+                if let shell = record.viaShell { ShellBadge(name: shell) }
                 ProgressView().controlSize(.mini)
             }
             TerminalHost(pane: pane)
@@ -169,15 +172,17 @@ struct LiveBlockCard: View {
     }
 }
 
-/// Marks a command that ran inside zsh instead of being started by Swiftty itself.
-struct ZshBadge: View {
+/// Marks a command that ran inside a real shell instead of being started by Swiftty itself.
+struct ShellBadge: View {
+    let name: String
+
     var body: some View {
-        Text("zsh")
+        Text(name)
             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
             .foregroundStyle(.purple)
             .padding(.horizontal, 7).padding(.vertical, 2)
             .background(.purple.opacity(0.12), in: .capsule)
-            .help("This line ran in zsh, with this tab's folder and variables")
+            .help("This line ran in \(name), with this tab's folder and variables")
     }
 }
 
@@ -313,28 +318,30 @@ extension StatusPill.Tint {
 /// Beside the prompt: how the line will run when Return is pressed, worked out as it is typed.
 struct PromptHint: View {
     let pane: PaneModel
-    let plan: NativeShell.Plan
+    let plan: ShellPlan
 
     private var content: (symbol: String, text: String, tint: Color)? {
         if pane.status == .starting { return ("hourglass", "Reading your environment…", .secondary) }
+        let shell = pane.context.shellName
         switch plan.action {
-        case .empty:
-            return nil
-        case .run(let path, let arguments, _):
-            var text = pane.shell.abbreviated(path)
+        case "run":
+            var text = pane.shell.abbreviated(plan.path ?? "")
+            if let choices = plan.choices, choices.count > 1 { text += " · \(plan.choice + 1) of \(choices.count), ⌥⇥ next" }
             if let alias = plan.alias { text = "alias for " + alias }
-            if let files = plan.globbed { text += " · \(files) of \(arguments.count) arguments from * ?" }
+            if let files = plan.globbed, files > 0 { text += " · \(files) of \(plan.argc) arguments from * ?" }
             return ("play.fill", text, .secondary)
-        case .builtin(let name, _):
-            return ("swift", name == "cd" ? "Change folder" : "Swiftty's own \(name)", .secondary)
-        case .assign(let values):
-            return ("equal.circle", "Sets " + values.keys.sorted().joined(separator: ", "), .secondary)
-        case .zsh(let reason):
-            return ("terminal", "Runs in zsh: \(reason)", .purple)
-        case .notFound(_, let message):
-            return ("xmark.circle.fill", message + " · ⌘↩ tries zsh", .red)
-        case .incomplete(let message):
-            return ("ellipsis.circle", message, .orange)
+        case "builtin":
+            return ("swift", plan.name == "cd" ? "Change folder" : "Swiftty's own \(plan.name ?? "command")", .secondary)
+        case "assign":
+            return ("equal.circle", "Sets " + (plan.names ?? []).joined(separator: ", "), .secondary)
+        case "shell":
+            return ("terminal", "Runs in \(shell): \(plan.message ?? "")", .purple)
+        case "notFound":
+            return ("xmark.circle.fill", (plan.message ?? "Can't run this") + " · ⌘↩ tries \(shell)", .red)
+        case "incomplete":
+            return ("ellipsis.circle", plan.message ?? "Unfinished", .orange)
+        default:
+            return nil
         }
     }
 
@@ -349,7 +356,73 @@ struct PromptHint: View {
                 .frame(height: 19)
                 .contentTransition(.opacity)
                 .animation(.snappy(duration: 0.15), value: content.text)
-                .help("Return runs the line this way. ⌘Return runs it in zsh.")
+                .help("Return runs the line this way. ⌘Return runs it in \(pane.context.shellName).")
+        }
+    }
+}
+
+/// In place of the prompt while a tab is on its way to another machine: what is happening,
+/// or the question whether Swiftty may put its backend there.
+struct ConnectionBar: View {
+    let pane: PaneModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch pane.status {
+            case .offer(let offer):
+                OfferView(pane: pane, offer: offer)
+            case .connecting(let what):
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(verbatim: what).font(.callout)
+                }
+            case .failed(let why):
+                Label {
+                    Text(verbatim: why).font(.callout).foregroundStyle(.secondary)
+                } icon: {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+            case .starting, .live:
+                EmptyView()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 10)
+    }
+}
+
+/// "Install Swiftty's backend on this server?" Return installs, Escape uses the server's own shell.
+struct OfferView: View {
+    let pane: PaneModel
+    let offer: PaneModel.Offer
+
+    private var details: String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(offer.bytes), countStyle: .file)
+        return "With it, tabs on \(offer.host) get Swiftty's prompt, blocks and completion instead of the server's own shell. "
+            + "It is one file (\(size), for \(offer.system)), copied over this ssh connection to ~/\(SSH.backendPath). "
+            + "Nothing else is changed, and it only runs while a tab uses it."
+    }
+
+    var body: some View {
+        Text(verbatim: "Install Swiftty's backend on \(offer.host)?")
+            .font(.system(size: 13, weight: .semibold))
+        Text(verbatim: details)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .lineLimit(4)
+        HStack(spacing: 10) {
+            Button("Install") { pane.acceptOffer() }
+                .buttonStyle(.glassProminent)
+                .keyboardShortcut(.defaultAction)
+            Text(verbatim: "Return").font(.caption).foregroundStyle(.tertiary)
+            Button("Use Its Own Shell") { pane.declineOffer() }
+                .buttonStyle(.glass)
+                .keyboardShortcut(.cancelAction)
+            Text(verbatim: "Esc").font(.caption).foregroundStyle(.tertiary)
         }
     }
 }

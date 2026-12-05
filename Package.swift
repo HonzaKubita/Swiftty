@@ -17,8 +17,6 @@ let package = Package(
             name: "GhosttyVt",
             path: "vendor/ghostty/zig-out/lib/ghostty-vt.xcframework"
         ),
-        // Starts a program on a new pseudo-terminal (fork and exec, which Swift can't do).
-        .target(name: "CPty"),
         // Terminal state (libghostty-vt) and the Metal grid renderer.
         .target(
             name: "TerminalKit",
@@ -28,7 +26,7 @@ let package = Package(
         // The app.
         .executableTarget(
             name: "Swiftty",
-            dependencies: ["CPty", "TerminalKit", .product(name: "Sparkle", package: "Sparkle")],
+            dependencies: ["TerminalKit", .product(name: "Sparkle", package: "Sparkle")],
             // Sparkle.framework is embedded in Swiftty.app/Contents/Frameworks.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),

@@ -14,7 +14,11 @@ BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Swiftty" "$APP/Contents/MacOS/Swiftty"
-cp -R "$BIN/Swiftty_Swiftty.bundle" "$APP/Contents/Resources/"
+[ -d "$BIN/Swiftty_Swiftty.bundle" ] && cp -R "$BIN/Swiftty_Swiftty.bundle" "$APP/Contents/Resources/"
+# The backend, for this Mac and for the servers it can be installed on.
+"$ROOT/scripts/build-backend.sh" >/dev/null
+mkdir -p "$APP/Contents/Resources/backend"
+cp "$ROOT"/build/backend/swiftty-backend-* "$APP/Contents/Resources/backend/"
 # Sparkle, for in-app updates.
 mkdir -p "$APP/Contents/Frameworks"
 ditto "$BIN/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"

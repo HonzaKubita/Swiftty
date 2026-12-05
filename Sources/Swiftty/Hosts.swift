@@ -43,10 +43,120 @@ final class HostModel: Identifiable {
     }
 }
 
-/// What Swiftty knows about ssh: which hosts the user has set up.
+/// Reaching other machines through the system's ssh.
 ///
-/// In this prototype a tab on another machine is this Mac's tab running `ssh <host>`.
+/// A tab on another machine first connects in the tab itself, so passwords, passphrases
+/// and host-key questions work as they always do. That connection is shared (ssh's
+/// ControlMaster): detecting the machine, installing the backend and talking to it all
+/// ride on it without signing in again.
 enum SSH {
+    #if DEBUG
+    /// SWIFTTY_DEBUG_SSH: a stand-in for ssh, for trying the remote path without a server.
+    static let executable = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SSH"] ?? "/usr/bin/ssh"
+    #else
+    static let executable = "/usr/bin/ssh"
+    #endif
+
+    /// Where the shared connections' sockets live. Kept short: socket paths have a length limit.
+    private static let controlDirectory: String = {
+        let dir = NSHomeDirectory() + "/.cache/swiftty/ssh"
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        return dir
+    }()
+
+    static func options(interactive: Bool) -> [String] {
+        var o = ["-o", "ControlPath=\(controlDirectory)/%C"]
+        if interactive {
+            // The first connection stays open for the others.
+            o += ["-o", "ControlMaster=auto", "-o", "ControlPersist=600"]
+        } else {
+            // Background work never asks for a password or a host key.
+            o += ["-o", "ControlMaster=no", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+        }
+        return o
+    }
+
+    static func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    /// A command line for the remote login shell that runs `script` with sh. The script is
+    /// encoded, so the login shell (which may be fish or csh) sees nothing it could read differently.
+    static func remoteCommand(_ script: String) -> String {
+        let encoded = Data(script.utf8).base64EncodedString()
+        return "exec sh -c 'eval \"$(printf %s \(encoded) | base64 -d)\"'"
+    }
+
+    // MARK: The backend on the other machine
+
+    /// Where the backend lives there, under the home folder. The version is in the name,
+    /// so a newer Swiftty installs beside an older one instead of breaking its tabs.
+    static let backendPath = ".local/share/swiftty/swiftty-backend-" + Backend.version
+
+    /// What the other machine is, and whether it has the backend.
+    struct Machine: Equatable {
+        var system: String      // uname -s
+        var machine: String     // uname -m
+        /// Size of the installed backend, 0 when there is none.
+        var installedBytes: Int
+
+        var platform: String? { Backend.platform(system: system, machine: machine) }
+        var description: String { system + " " + machine }
+    }
+
+    /// Prints what the machine is in an escape sequence terminals don't show.
+    private static let detectScript = """
+    f="$HOME/\(backendPath)"
+    n=0
+    [ -x "$f" ] && n=$(wc -c < "$f" | tr -d ' ')
+    printf '\\033]7337;swiftty-host;%s;%s;%s\\007' "$(uname -s)" "$(uname -m)" "$n"
+    """
+
+    /// The ssh command that connects (asking for whatever it needs) and reports the machine.
+    static func detectCommand(_ destination: String) -> [String] {
+        [executable] + options(interactive: true) + ["--", destination, remoteCommand(detectScript)]
+    }
+
+    /// Find the machine report in what the detect command printed.
+    static func machine(in output: Data) -> Machine? {
+        let text = String(decoding: output, as: UTF8.self)
+        guard let start = text.range(of: "\u{1b}]7337;swiftty-host;", options: .backwards),
+              let end = text.range(of: "\u{07}", range: start.upperBound..<text.endIndex) else { return nil }
+        let fields = text[start.upperBound..<end.lowerBound].split(separator: ";", omittingEmptySubsequences: false)
+        guard fields.count == 3, !fields[0].isEmpty else { return nil }
+        return Machine(system: String(fields[0]), machine: String(fields[1]), installedBytes: Int(fields[2]) ?? 0)
+    }
+
+    /// Copy a backend to the machine over the shared connection. Returns what went wrong, if anything.
+    static func install(_ binary: URL, on destination: String) async -> String? {
+        let script = """
+        d="$HOME/\((backendPath as NSString).deletingLastPathComponent)"
+        f="$HOME/\(backendPath)"
+        mkdir -p "$d" && cat > "$f.new" && chmod 755 "$f.new" && mv -f "$f.new" "$f"
+        """
+        let arguments = options(interactive: false) + ["--", destination, remoteCommand(script)]
+        return await Task.detached(priority: .userInitiated) { () -> String? in
+            guard let file = try? FileHandle(forReadingFrom: binary) else { return "The backend for that machine is missing from Swiftty." }
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: executable)
+            p.arguments = arguments
+            p.standardInput = file
+            p.standardOutput = FileHandle.nullDevice
+            let errors = Pipe()
+            p.standardError = errors
+            do { try p.run() } catch { return String(describing: error) }
+            let said = errors.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            if p.terminationStatus == 0 { return nil }
+            let text = String(decoding: said, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? "ssh ended with code \(p.terminationStatus)" : text
+        }.value
+    }
+
+    /// The ssh command whose input and output are the backend's, on the shared connection.
+    static func backendCommand(_ destination: String) -> [String] {
+        options(interactive: false) + ["-T", "--", destination, "exec \"$HOME/\(backendPath)\""]
+    }
+
     /// True for something ssh takes as a destination and nothing else (not an option, no spaces).
     static func isValidDestination(_ s: String) -> Bool {
         !s.isEmpty && !s.hasPrefix("-") && !s.contains(where: { $0.isWhitespace || $0.isNewline })
