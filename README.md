@@ -30,7 +30,7 @@
 - **zsh when you need it.** Pipes, redirection, loops and the functions from your `.zshrc` (`conda activate`, `nvm use`) run in zsh with the tab's folder and variables, and what zsh changes comes back to the tab. <kbd>⌘</kbd> <kbd>Return</kbd> runs any line that way.
 - **Command blocks.** Every command becomes its own card with its exit status and how long it took. Output is native, selectable text you can copy, drag, or search, and failed commands are outlined in red. Swiftty's own commands (`cd`, `export`) answer in one line instead of printing text.
 - **Long output stays manageable.** A block shows the end of a long output; **Show All** (<kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> for the last command) opens all of it, up to 50,000 lines, in a scrolling view with Find.
-- **Hints for what comes next.** As you type a command, its arguments appear under the prompt as chips: the ones you have filled in show their value, the one you are on is lit with a line saying what it is, and the ones to come are outlined.
+- **Hints for what comes next.** As you type a command, its arguments appear above the command line as chips: the ones you have filled in show their value, the one you are on is lit with a line saying what it is, and the ones to come are outlined.
 - **Completions as you type.** After a command, matching files and folders appear right away. <kbd>Tab</kbd> moves through them, <kbd>Return</kbd> uses one, and <kbd>Return</kbd> with nothing picked runs the command. Grey inline suggestions come from your history; <kbd>→</kbd> accepts them.
 - **Pick between programs with the same name.** When your PATH holds two `python3`, the prompt shows which one will run, and <kbd>⌥</kbd> <kbd>Tab</kbd> switches to the next for that tab.
 - **Variables as a list.** <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> shows the tab's environment in a filterable list; <kbd>Return</kbd> edits one in the prompt.
@@ -157,7 +157,7 @@ and `go test ./...` in `backend/` runs the backend's.
 Built in: **Git** (current branch, branch and remote completion), **Conda** (active environment, environment
 names for `conda`, `mamba` and `micromamba`), and the basics. Switch them on and off in Settings › Plugins.
 
-Completions, the hints under the prompt and the status pills above it come from plugins. More live in the
+Completions, the argument hints and the status pills above the command line come from plugins. More live in the
 [swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins) repository (Homebrew, Cargo, Docker, make,
 npm, Python venv): **Settings › Plugins** lists them, and **Install** adds one with a click.
 

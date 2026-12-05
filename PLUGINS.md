@@ -5,7 +5,7 @@ A plugin teaches Swiftty about one tool. It can contribute four things, all opti
 | | What it is | Where it shows |
 |---|---|---|
 | **Completions** | A spec of the tool's subcommands, options and argument values | The list above the prompt |
-| **Argument hints** | What each argument of a command is | Chips under the prompt, one per argument, while the command is typed |
+| **Argument hints** | What each argument of a command is | Chips above the command line, one per argument, while the command is typed |
 | **Probes** | Small shell snippets that report state after every command | (invisible: they feed the other two) |
 | **Status pills** | Labels built from that state | The row above the prompt (folder, git branch, …) |
 
@@ -180,7 +180,7 @@ front of your command are skipped for you.
 
 ## Argument hints
 
-Completions offer values; hints say what a value *is*. While a command is typed, Swiftty lays it out under
+Completions offer values; hints say what a value *is*. While a command is typed, Swiftty lays it out above
 the prompt as a row of chips, one per argument:
 
 - an argument already typed shows a check mark and its value,

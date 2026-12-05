@@ -248,6 +248,13 @@ struct PromptBar: View {
             if let running = pane.runningCommand, pane.shellState == .running {
                 RunningRow(command: running)
             } else {
+                // Above the command line, so the line itself never moves when hints come and
+                // go: the bar grows upward.
+                if let help = controller.argumentHelp {
+                    ArgumentHelpRow(help: help)
+                        .padding(.leading, Self.fieldInset - 14)
+                        .transition(.opacity)
+                }
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
@@ -255,11 +262,6 @@ struct PromptBar: View {
                         .frame(height: 19)
                     PromptField(pane: pane, controller: controller)
                     PromptHint(pane: pane, plan: controller.plan)
-                }
-                if let help = controller.argumentHelp {
-                    ArgumentHelpRow(help: help)
-                        .padding(.leading, Self.fieldInset - 14)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
         }
