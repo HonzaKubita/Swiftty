@@ -1,11 +1,10 @@
 import Foundation
-import RexKit
 
-/// Builds the options Swiftty passes to Rex when it creates a shell.
+/// How a tab's shell starts with Swiftty's integration loaded.
 ///
-/// The shell may run on another machine, so instead of pointing at files on
-/// this Mac, the shell starts through a small `sh` launcher that writes the
-/// integration scripts on whichever machine it runs on, then starts the
+/// The shell may run on another machine (through ssh), so instead of pointing
+/// at files on this Mac, it starts through a small `sh` launcher that writes
+/// the integration scripts on whichever machine it runs on, then starts the
 /// user's own shell (zsh or bash) with them loaded.
 enum ShellIntegration {
     private static func resource(_ path: String) -> String {
@@ -38,9 +37,11 @@ enum ShellIntegration {
         """
     }
 
-    /// The launcher script: installs the integration, then starts the user's shell with it.
-    static func launcher(probes: [ShellProbe]) -> String {
-        installer(probes: probes) + """
+    /// The launcher script: installs the integration, then starts the user's shell with it,
+    /// in `cwd` when one is given (on this Mac the shell is simply started there).
+    static func launcher(probes: [ShellProbe], cwd: String? = nil) -> String {
+        let cd = cwd.map { "cd -- \(SSH.quote($0)) 2>/dev/null\n" } ?? ""
+        return installer(probes: probes) + cd + """
         s="$SHELL"
         if [ -z "$s" ]; then
           s=$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{print $2}')
@@ -59,39 +60,5 @@ enum ShellIntegration {
             exec "$s" -l ;;
         esac
         """
-    }
-
-    /// Writes the current integration files on this Mac, for shells Swiftty didn't start.
-    static func installLocally(probes: [ShellProbe]) async {
-        let script = installer(probes: probes)
-        await Task.detached(priority: .userInitiated) {
-            _ = Subprocess.run("/bin/sh", ["-c", script])
-        }.value
-    }
-
-    /// A line that loads the integration into a shell that is already running: one Rex
-    /// started itself, as it does for every shell it brings back after a restart.
-    /// Nil for shells Swiftty has no integration for.
-    static func adoptLine(shell: String) -> String? {
-        let dir = #"SWIFTTY_INTEGRATION_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/swiftty/shell""#
-        let file: String
-        switch shell {
-        case "zsh": file = "swiftty.zsh"
-        case "bash": file = "bash/swiftty.bash"
-        default: return nil
-        }
-        // The leading space keeps it out of the history where the shell is set up for that.
-        return #" \#(dir) SWIFTTY_ADOPT=1; [ -r "$SWIFTTY_INTEGRATION_DIR/\#(file)" ] && . "$SWIFTTY_INTEGRATION_DIR/\#(file)""#
-    }
-
-    /// Options for `com.superlogical.terminal.shell`.
-    @MainActor
-    static func shellOptions(cwd: String?) -> JSONValue {
-        var options: [String: JSONValue] = [
-            "shell": "none",
-            "command": ["/bin/sh", "-c", .string(launcher(probes: PluginRegistry.shared.probes))],
-        ]
-        if let cwd, !cwd.isEmpty { options["cwd"] = .string(cwd) }
-        return .object(options)
     }
 }

@@ -17,16 +17,6 @@ struct CaptureTests {
         #expect(out.runs.contains { $0.text == "red" && $0.style.fg == .palette(1) })
     }
 
-    @Test func rebuildsHistory() throws {
-        let t = try TerminalEngine(columns: 40, rows: 10)
-        t.write(Data("Last login\r\n\(A)\(B)echo a\r\n\(C)a\r\n\(D(0))\r\n\(A)\(B)false\r\n\(C)\(D(1))\r\n\(A)\(B)".utf8))
-        let (pre, cmds) = t.capturedHistory()
-        #expect(pre.plainText == "Last login")
-        #expect(cmds.map(\.command) == ["echo a", "false"])
-        #expect(cmds.first?.output.plainText == "a")
-        #expect(cmds.last?.output.isEmpty == true)
-    }
-
     @Test func parsesSGR() {
         let s = StyledText.parse(vt: "a\u{1b}[1;38;2;1;2;3mb\u{1b}[0mc\r\n")
         #expect(s.plainText == "abc")

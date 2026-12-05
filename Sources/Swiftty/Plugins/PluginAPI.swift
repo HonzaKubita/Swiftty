@@ -6,9 +6,9 @@ import Foundation
 //   • `probes`   — small shell snippets that report state before every prompt
 //   • `pills`    — status pills above the prompt, built from that state
 //
-// Plugins are plain value types with no access to the UI or to Rex. Everything
+// Plugins are plain value types with no access to the UI or to the shell's terminal. Everything
 // they know about the shell comes from `ShellSnapshot`, so the same plugin
-// works for shells on this Mac and on remote servers.
+// works for shells on this Mac and on machines reached over ssh.
 //
 // Users can also add plugins without rebuilding, as JSON files (see UserPlugin.swift).
 //
@@ -66,7 +66,7 @@ struct ShellSnapshot: Sendable, Equatable {
     var cwd = ""
     /// The user's home directory on the shell's machine, when known.
     var home: String?
-    /// False when the shell runs on a remote server.
+    /// False when the shell runs on another machine (over ssh).
     var isLocal = true
     /// Exit code of the last finished command.
     var lastExitCode: Int32?

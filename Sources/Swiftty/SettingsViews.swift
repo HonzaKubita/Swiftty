@@ -1,5 +1,4 @@
 import AppKit
-import RexKit
 import SwiftUI
 
 /// Swiftty → Settings… (⌘,).
@@ -11,7 +10,7 @@ struct SettingsView: View {
             Tab("General", systemImage: "gearshape", value: "general") { GeneralSettings() }
             Tab("Quick Terminal", systemImage: "rectangle.inset.filled.on.rectangle", value: "quick") { QuickTerminalSettings() }
             Tab("Plugins", systemImage: "puzzlepiece.extension", value: "plugins") { PluginsSettings() }
-            Tab("Servers", systemImage: "server.rack", value: "servers") { ServersSettings() }
+            Tab("Hosts", systemImage: "server.rack", value: "hosts") { HostsSettings() }
         }
         .frame(width: 520)
         .scenePadding()
@@ -29,8 +28,8 @@ struct GeneralSettings: View {
                 Text("Option+key sends Meta (Esc) sequences to programs, like most terminals. Turn it off to type special characters with Option.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Sessions") {
-                Toggle("Ask before closing a session", isOn: $settings.confirmCloseSession)
+            Section("Tabs") {
+                Toggle("Ask before closing a tab with a running command", isOn: $settings.confirmCloseBusy)
             }
             if Updater.shared.isAvailable {
                 Section("Updates") {
@@ -39,7 +38,7 @@ struct GeneralSettings: View {
             }
             Section("Shell Integration") {
                 LabeledContent("Supported shells", value: "zsh, bash 4.4+")
-                Text("New tabs start your login shell with Swiftty's prompt and command blocks, on this Mac and on remote servers.")
+                Text("New tabs start your login shell with Swiftty's prompt and command blocks, on this Mac and on other machines over ssh.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -63,7 +62,7 @@ struct QuickTerminalSettings: View {
                 Toggle("Hide the Dock icon when no other window is open", isOn: $settings.hideDockWithoutWindows)
                     .disabled(!settings.quickTerminalEnabled)
             } footer: {
-                Text("The hotkey shows one persistent session full screen on the display under the pointer, from any app. Press it again to hide it.")
+                Text("The hotkey shows a terminal full screen on the display under the pointer, from any app. Press it again to hide it; its tabs keep running until you quit Swiftty.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -188,42 +187,41 @@ struct PluginsSettings: View {
     }
 }
 
-struct ServersSettings: View {
+struct HostsSettings: View {
     @Environment(AppModel.self) private var app
     @State private var adding = false
 
     var body: some View {
         Form {
             Section {
-                ForEach(app.servers) { server in
+                ForEach(app.hosts) { host in
                     HStack {
-                        Image(systemName: server.isLocal ? "laptopcomputer" : "server.rack").frame(width: 20)
+                        Image(systemName: host.symbol).frame(width: 20)
                         VStack(alignment: .leading) {
-                            Text(server.isLocal ? "This Mac" : server.name)
-                            Text(server.address.endpoint.description).font(.caption).foregroundStyle(.secondary)
+                            Text(host.title)
+                            Text(host.subtitle).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        switch server.connection {
-                        case .connected: Label("Connected", systemImage: "circle.fill").labelStyle(.iconOnly).foregroundStyle(.green).font(.caption)
-                        case .connecting, .idle: ProgressView().controlSize(.small)
-                        case .failed(let m): Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help(m)
-                        }
-                        if !server.isLocal {
-                            Button("Remove", role: .destructive) { app.removeHost(server) }.buttonStyle(.borderless)
+                        switch host.source {
+                        case .local: EmptyView()
+                        case .sshConfig: Text("ssh config").font(.caption).foregroundStyle(.secondary)
+                        case .added: Button("Remove", role: .destructive) { app.removeHost(host) }.buttonStyle(.borderless)
                         }
                     }
                 }
             } footer: {
-                HStack {
-                    Text("Servers are shared with `rex hosts`.").font(.caption).foregroundStyle(.secondary)
+                HStack(alignment: .top) {
+                    Text("Tabs on other machines run over ssh. Hosts in ~/.ssh/config are listed automatically.")
+                        .font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("Add Server…") { adding = true }
+                    Button("Add Host…") { adding = true }
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(height: 300)
-        .sheet(isPresented: $adding) { AddServerSheet() }
+        .frame(height: 320)
+        .onAppear { app.refreshHosts() }
+        .sheet(isPresented: $adding) { AddHostSheet() }
     }
 }
 
@@ -240,17 +238,12 @@ struct AboutView: View {
             Text("Swiftty").font(.system(size: 28, weight: .bold, design: .rounded))
             Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1")")
                 .foregroundStyle(.secondary)
-            Text("A native macOS terminal for Rex, with a native prompt and command blocks.")
+            Text("A native macOS terminal with a real prompt and command blocks, instead of a text UI.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 300)
-            if let local = app.local, local.connection == .connected {
-                Label("Connected to Rex on this Mac", systemImage: "checkmark.circle.fill")
-                    .font(.caption).foregroundStyle(.green)
-            }
             Divider().frame(width: 220)
             VStack(spacing: 4) {
-                Link("Rex by Superlogical", destination: URL(string: "https://www.superlogical.com/rex/docs")!)
                 Link("Terminal engine: libghostty-vt", destination: URL(string: "https://ghostty.org")!)
             }
             .font(.caption)

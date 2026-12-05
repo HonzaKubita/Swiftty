@@ -7,9 +7,8 @@ struct SwifttyApp: App {
     @State private var model = AppModel()
 
     var body: some Scene {
-        // A window holds tabs from one or more servers; the value names its group of sessions.
-        WindowGroup(for: String.self) { $groupId in
-            SessionWindowView(groupId: $groupId)
+        WindowGroup(id: "main") {
+            TerminalWindowView()
                 .environment(model)
                 .frame(minWidth: 560, minHeight: 340)
                 .onAppear { appDelegate.attach(model) }
@@ -50,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 .subtracting([.numericPad, .function, .capsLock])
             // The Quick Terminal is a panel outside SwiftUI's scenes, so the menu's tab
             // commands don't see it: handle their shortcuts for it here.
-            // ⌘⇧T: pick the server for a new tab, in whichever window has the keyboard.
+            // ⌘⇧T: pick the host for a new tab, in whichever window has the keyboard.
             if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "t",
                let window = NSApp.keyWindow, !window.isSheet, window.attachedSheet == nil,
                MainActor.assumeIsolated({ () -> Bool in
@@ -70,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let handled = MainActor.assumeIsolated { () -> Bool in
                 let state = window is QuickPanel ? self?.quick?.state : self?.model?.state(for: window)
                 guard let state, let tab = state.selectedTab else { return false }
-                state.closeTab(tab)
+                state.requestClose(tab)
                 return true
             }
             return handled ? nil : event
@@ -101,7 +100,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func attach(_ model: AppModel) {
         guard self.model == nil else { return }
         self.model = model
-        model.start()
         _ = Updater.shared
         quick = QuickTerminalController(app: model)
         model.onWindowCountChange = { [weak self] count in self?.updateDockPresence(windowCount: count) }
@@ -169,15 +167,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? await Task.sleep(for: .seconds(3)); log("after cmd-W")
             }
         }
-        if let labels = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_CLOSE_SESSIONS"] {
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(5))
-                guard let local = model.local else { return }
-                for s in local.sessions where labels.split(separator: ",").contains(where: { $0 == (s.label ?? "") }) {
-                    model.closeSession(SessionRef(serverId: local.id, sessionId: s.sessionId))
-                }
-            }
-        }
         if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_CLOSE_WINDOWS"] != nil {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(6))
@@ -199,11 +188,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !hide { NSApp.activate() }
     }
 
+    /// ~/.ssh/config may have changed while the person was elsewhere.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        MainActor.assumeIsolated { model?.refreshHosts() }
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// Quitting ends every shell: ask first when commands are still running.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MainActor.assumeIsolated { model?.isTerminating = true }
-        return .terminateNow
+        MainActor.assumeIsolated {
+            guard let model, model.settings.confirmCloseBusy else { return .terminateNow }
+            let busy = model.busyTabCount
+            guard busy > 0 else { return .terminateNow }
+            let alert = NSAlert()
+            alert.messageText = "Quit Swiftty?"
+            alert.informativeText = busy == 1
+                ? "A command is still running in one tab. Quitting ends it."
+                : "Commands are still running in \(busy) tabs. Quitting ends them."
+            alert.addButton(withTitle: "Quit")
+            alert.addButton(withTitle: "Cancel")
+            return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+        }
     }
 }
 
@@ -221,9 +227,7 @@ struct SwifttyCommands: Commands {
             }
         }
         CommandGroup(replacing: .newItem) {
-            Button("New Window") {
-                model.newSessionWindow(on: model.local) { openWindow(value: $0) }
-            }
+            Button("New Window") { openWindow(id: "main") }
             .keyboardShortcut("n")
             Button("New Tab") { state?.newTab() }
                 .keyboardShortcut("t")
@@ -239,10 +243,9 @@ struct SwifttyCommands: Commands {
         }
         CommandGroup(replacing: .help) {
             Button("Welcome to Swiftty") { NotificationCenter.default.post(name: .showWelcome, object: nil) }
-            Link("Rex Documentation", destination: URL(string: "https://www.superlogical.com/rex/docs")!)
         }
         CommandMenu("Tabs") {
-            Button("Close Tab") { if let t = state?.selectedTab { state?.closeTab(t) } }
+            Button("Close Tab") { if let t = state?.selectedTab { state?.requestClose(t) } }
                 .disabled(state?.selectedTab == nil)
             Divider()
             Button("Show Next Tab") { state?.selectTab(offset: 1) }

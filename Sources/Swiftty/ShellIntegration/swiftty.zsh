@@ -7,7 +7,6 @@
 
 [[ -n "$_SWIFTTY_LOADED" ]] && return
 typeset -g _SWIFTTY_LOADED=1
-unset SWIFTTY_ADOPT
 export SWIFTTY=1
 export TERM_PROGRAM=Swiftty
 

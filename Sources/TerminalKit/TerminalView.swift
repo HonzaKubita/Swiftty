@@ -1,19 +1,18 @@
 import AppKit
 import MetalKit
-import RexKit
 
 /// What the terminal view asks its host to do.
 @MainActor
 public protocol TerminalViewDelegate: AnyObject {
-    /// A key the user typed while the terminal itself has focus.
-    func terminalView(_ view: TerminalView, sendKey event: RexKeyEvent)
+    /// Bytes for the program: a key the user typed while the terminal itself has focus.
+    func terminalView(_ view: TerminalView, send data: Data)
     func terminalView(_ view: TerminalView, paste text: String)
     /// The grid that fits the view changed.
     func terminalView(_ view: TerminalView, didResizeTo columns: Int, rows: Int, cellWidth: Int, cellHeight: Int)
     func terminalViewFocusChanged(_ view: TerminalView, focused: Bool)
 }
 
-/// A Metal view that draws a TerminalEngine and passes keys through to Rex.
+/// A Metal view that draws a TerminalEngine and passes keys on to the program in it.
 @MainActor
 public final class TerminalView: MTKView, MTKViewDelegate {
     public weak var terminalDelegate: TerminalViewDelegate?
@@ -181,11 +180,15 @@ public final class TerminalView: MTKView, MTKViewDelegate {
 
     public override func keyDown(with event: NSEvent) {
         if engine?.scrollbar.isAtBottom == false || scrollFraction != 0 { scrollToBottom() }
-        terminalDelegate?.terminalView(self, sendKey: KeyMapping.event(event, action: event.isARepeat ? "repeat" : "press"))
+        send(engine?.encode(event))
+    }
+
+    private func send(_ data: Data?) {
+        if let data, !data.isEmpty { terminalDelegate?.terminalView(self, send: data) }
     }
 
     public override func keyUp(with event: NSEvent) {
-        terminalDelegate?.terminalView(self, sendKey: KeyMapping.event(event, action: "release"))
+        send(engine?.encode(event))
     }
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -247,11 +250,7 @@ public final class TerminalView: MTKView, MTKViewDelegate {
             let steps = Int(altScrollRemainder)
             guard steps != 0 else { return }
             altScrollRemainder -= CGFloat(steps)
-            let key = steps > 0 ? "arrow_up" : "arrow_down"
-            for _ in 0..<min(abs(steps), 20) {
-                terminalDelegate?.terminalView(self, sendKey: RexKeyEvent(
-                    key: key, mods: "", consumedMods: "", text: "", unshiftedCodepoint: 0))
-            }
+            for _ in 0..<min(abs(steps), 20) { send(engine.encode(key: steps > 0 ? .arrowUp : .arrowDown)) }
             return
         }
 

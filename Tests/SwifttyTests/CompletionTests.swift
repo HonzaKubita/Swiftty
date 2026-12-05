@@ -295,3 +295,73 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
         #expect(loaded.plugins[0].pills(for: ShellSnapshot()).map(\.text) == ["hi"])
     }
 }
+
+extension ShellReport {
+    /// Runs the probes as a shell would before a prompt, and reads back what they report.
+    static func runLocally(probes: [ShellProbe], cwd: String) async -> [String: String] {
+        let script = script(probes: probes) + "_swiftty_report\n"
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
+        guard let out = Subprocess.run("/bin/sh", ["-c", script], cwd: cwd,
+                                       environment: ["PATH": path, "HOME": NSHomeDirectory()]) else { return [:] }
+        var scanner = ShellReportScanner()
+        return scanner.feed(Data(out.utf8)).reports.last ?? [:]
+    }
+}
+
+@MainActor
+struct ShellProcessTests {
+    /// Collects what a process prints until it ends.
+    private func run(_ script: String, input: String? = nil) async throws -> (output: String, code: Int32) {
+        var output = Data()
+        var process: ShellProcess?
+        let code: Int32 = try await withCheckedThrowingContinuation { done in
+            do {
+                process = try ShellProcess(
+                    .init(executable: "/bin/sh", arguments: ["-c", script], environment: ["PATH": "/usr/bin:/bin", "TERM": "dumb"], cwd: "/"),
+                    columns: 91, rows: 17, cellWidth: 8, cellHeight: 16,
+                    onOutput: { output.append($0) }, onExit: { done.resume(returning: $0) })
+                if let input { process?.write(Data(input.utf8)) }
+            } catch {
+                done.resume(throwing: error)
+            }
+        }
+        _ = process
+        return (String(decoding: output, as: UTF8.self), code)
+    }
+
+    @Test func runsOnATerminalOfTheGivenSize() async throws {
+        let r = try await run("test -t 0 && stty size; pwd; exit 7")
+        #expect(r.output.replacingOccurrences(of: "\r\n", with: "\n") == "17 91\n/\n")
+        #expect(r.code == 7)
+    }
+
+    @Test func passesInputAndDeliversEverythingBeforeTheExitCode() async throws {
+        // Much more than one read, right before exiting: nothing may be lost.
+        let r = try await run("read line; echo \"got $line\"; seq 1 20000; exit 0", input: "hello\n")
+        #expect(r.output.contains("got hello"))
+        #expect(r.output.hasSuffix("20000\r\n"))
+        #expect(r.code == 0)
+    }
+
+    @Test func reportsTheSignalThatEndedIt() async throws {
+        let r = try await run("kill -TERM $$")
+        #expect(r.code == 128 + SIGTERM)
+    }
+}
+
+struct HostTests {
+    @Test func remoteCommandSurvivesTheLoginShell() throws {
+        // What sshd does with it: hand the string to the login shell's -c.
+        let script = "printf '%s|' \"it's\" 'a \"b\"' $((1+1)); printf done"
+        let out = Subprocess.run("/bin/sh", ["-c", SSH.remoteCommand(script)])
+        #expect(out == "it's|a \"b\"|2|done")
+    }
+
+    @Test func refusesDestinationsSSHWouldReadAsOptions() {
+        #expect(SSH.isValidDestination("me@devbox"))
+        #expect(SSH.isValidDestination("vps-dev"))
+        #expect(!SSH.isValidDestination("-oProxyCommand=evil"))
+        #expect(!SSH.isValidDestination("host; rm -rf"))
+        #expect(!SSH.isValidDestination(""))
+    }
+}

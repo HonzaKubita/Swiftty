@@ -62,8 +62,9 @@ final class AppSettings {
     static let shared = AppSettings()
     private let defaults = UserDefaults.standard
 
-    var optionIsMeta: Bool { didSet { defaults.set(optionIsMeta, forKey: "optionIsMeta"); KeyMapping.optionComposes = !optionIsMeta } }
-    var confirmCloseSession: Bool { didSet { defaults.set(confirmCloseSession, forKey: "confirmCloseSession") } }
+    var optionIsMeta: Bool { didSet { defaults.set(optionIsMeta, forKey: "optionIsMeta"); TerminalEngine.optionComposes = !optionIsMeta } }
+    /// Ask before closing a tab while a command runs in it, and before quitting with any.
+    var confirmCloseBusy: Bool { didSet { defaults.set(confirmCloseBusy, forKey: "confirmCloseBusy") } }
     var quickTerminalEnabled: Bool { didSet { defaults.set(quickTerminalEnabled, forKey: "quickTerminalEnabled"); onHotkeyChange?() } }
     var hotkey: Hotkey {
         didSet {
@@ -81,15 +82,15 @@ final class AppSettings {
 
     private init() {
         defaults.register(defaults: [
-            "optionIsMeta": true, "confirmCloseSession": true,
+            "optionIsMeta": true, "confirmCloseBusy": true,
             "quickTerminalEnabled": true, "hideDockWithoutWindows": true,
         ])
         optionIsMeta = defaults.bool(forKey: "optionIsMeta")
-        confirmCloseSession = defaults.bool(forKey: "confirmCloseSession")
+        confirmCloseBusy = defaults.bool(forKey: "confirmCloseBusy")
         quickTerminalEnabled = defaults.bool(forKey: "quickTerminalEnabled")
         hideDockWithoutWindows = defaults.bool(forKey: "hideDockWithoutWindows")
         onboardingDone = defaults.bool(forKey: "onboardingDone")
         hotkey = defaults.data(forKey: "hotkey").flatMap { try? JSONDecoder().decode(Hotkey.self, from: $0) } ?? .default
-        KeyMapping.optionComposes = !optionIsMeta
+        TerminalEngine.optionComposes = !optionIsMeta
     }
 }

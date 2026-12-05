@@ -17,23 +17,22 @@ let package = Package(
             name: "GhosttyVt",
             path: "vendor/ghostty/zig-out/lib/ghostty-vt.xcframework"
         ),
-        // The Rex wire protocol: control WebSocket, data streams, models.
-        .target(name: "RexKit"),
+        // Starts a program on a new pseudo-terminal (fork and exec, which Swift can't do).
+        .target(name: "CPty"),
         // Terminal state (libghostty-vt) and the Metal grid renderer.
         .target(
             name: "TerminalKit",
-            dependencies: ["GhosttyVt", "RexKit"],
+            dependencies: ["GhosttyVt"],
             linkerSettings: [.linkedLibrary("c++")]
         ),
         // The app.
         .executableTarget(
             name: "Swiftty",
-            dependencies: ["RexKit", "TerminalKit", .product(name: "Sparkle", package: "Sparkle")],
+            dependencies: ["CPty", "TerminalKit", .product(name: "Sparkle", package: "Sparkle")],
             resources: [.copy("ShellIntegration")],
             // Sparkle.framework is embedded in Swiftty.app/Contents/Frameworks.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
-        .testTarget(name: "RexKitTests", dependencies: ["RexKit"]),
         .testTarget(name: "TerminalKitTests", dependencies: ["TerminalKit"]),
         .testTarget(name: "SwifttyTests", dependencies: ["Swiftty"]),
     ]

@@ -1,6 +1,5 @@
 import AppKit
 import Carbon.HIToolbox
-import RexKit
 import SwiftUI
 
 /// A system-wide hotkey, via Carbon's RegisterEventHotKey (no Accessibility permission needed).
@@ -40,18 +39,16 @@ final class QuickPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
-/// The global-hotkey terminal: one persistent session, full screen on the display under the mouse.
+/// The global-hotkey terminal: its own tabs, full screen on the display under the mouse.
+/// Hiding it keeps the tabs; they live until Swiftty quits.
 @MainActor
 final class QuickTerminalController {
-    static let groupId = "__quick__"
-
     private let app: AppModel
     private var panel: QuickPanel?
     private var hotkey: GlobalHotkey?
     private(set) var state: WindowState?
     private var previousApp: NSRunningApplication?
     private var hideGeneration = 0
-    private var ensureTask: Task<Void, Never>?
 
     init(app: AppModel) {
         self.app = app
@@ -104,8 +101,9 @@ final class QuickTerminalController {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }
-        Task { await ensureSession() }
-        state?.selectedTab.flatMap { app.focusedPane(in: $0) }?.focus()
+        // The first time, and after its last tab was closed: start a shell.
+        if let state, state.tabs.isEmpty { state.newTab(on: app.local) }
+        DispatchQueue.main.async { [weak self] in self?.state?.selectedTab?.pane.focus() }
     }
 
     func hide() {
@@ -138,43 +136,14 @@ final class QuickTerminalController {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         let state = WindowState(app: app)
-        state.groupId = Self.groupId
         self.state = state
+        app.quickState = state
         let host = NSHostingView(rootView: QuickTerminalView(state: state, close: { [weak self] in self?.hide() })
             .environment(app))
         panel.contentView = host
         return panel
     }
 
-    /// Find the quick session on this Mac (it persists in Rex), or create it.
-    private func ensureSession() async {
-        // One at a time: two overlapping runs would each create the session.
-        if let running = ensureTask { return await running.value }
-        let task = Task { await findOrCreateSession() }
-        ensureTask = task
-        await task.value
-        ensureTask = nil
-    }
-
-    private func findOrCreateSession() async {
-        guard let local = app.local else { return }
-        if local.connection != .connected { await local.connect() }
-        if let existing = local.sessions.first(where: { $0.label == AppModel.quickSessionLabel }) {
-            app.setQuickSession(SessionRef(serverId: local.id, sessionId: existing.sessionId))
-        } else if let control = local.control {
-            let r = try? await control.createSession(label: AppModel.quickSessionLabel,
-                                                    shellOptions: ShellIntegration.shellOptions(cwd: NSHomeDirectory()))
-            await local.refreshSessions()
-            if let sid = r?["session_id"]?.string {
-                await local.ensureAttached(sid)
-                await local.refreshView(sid)
-                app.setQuickSession(SessionRef(serverId: local.id, sessionId: sid))
-            }
-        }
-        state?.validate()
-        try? await Task.sleep(for: .milliseconds(150))
-        state?.selectedTab.flatMap { app.focusedPane(in: $0) }?.focus()
-    }
 }
 
 /// The quick terminal's content: tabs on top, the terminal below, edge to edge.
@@ -203,16 +172,18 @@ struct QuickTerminalView: View {
             .padding(.top, 10)
             .padding(.bottom, 6)
             Group {
-                if let tab = state.selectedTab, let server = app.server(tab.serverId), let window = app.window(tab) {
-                    RexWindowView(server: server, sessionId: tab.sessionId, window: window).id(tab)
+                if let tab = state.selectedTab {
+                    PaneView(pane: tab.pane, isFocused: true).id(tab.id)
                 } else {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    Color.clear
                 }
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
         .hostPicker(state)
+        .closeConfirmation(state)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .onChange(of: state.tabs) { state.validate() }
+        // The last tab closed: nothing left to show.
+        .onChange(of: state.isEmpty) { if state.isEmpty { close() } }
     }
 }

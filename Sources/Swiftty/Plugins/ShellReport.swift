@@ -45,26 +45,6 @@ enum ShellReport {
         }
         return values
     }
-
-    /// Run the probes from Swiftty itself, in `cwd` on this Mac.
-    ///
-    /// For shells that don't report (started by an older Swiftty, or just
-    /// re-attached): close enough for anything that depends on the folder,
-    /// though it can't see the shell's own variables.
-    static func runLocally(probes: [ShellProbe], cwd: String) async -> [String: String] {
-        let path = await LoginShell.path
-        let script = script(probes: probes) + "_swiftty_report\n"
-        return await Task.detached(priority: .userInitiated) {
-            // Only the basics: Swiftty's own environment says nothing about the shell's
-            // (an inherited CONDA_DEFAULT_ENV would show an environment the shell isn't in).
-            let own = ProcessInfo.processInfo.environment
-            var env = ["PATH": path]
-            for key in ["HOME", "USER", "LOGNAME", "LANG", "TMPDIR"] { env[key] = own[key] }
-            guard let out = Subprocess.run("/bin/sh", ["-c", script], cwd: cwd, environment: env) else { return [:] }
-            var scanner = ShellReportScanner()
-            return scanner.feed(Data(out.utf8)).reports.last ?? [:]
-        }.value
-    }
 }
 
 /// Takes shell reports out of a terminal output stream, across chunk boundaries.

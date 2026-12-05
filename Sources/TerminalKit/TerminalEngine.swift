@@ -84,10 +84,8 @@ public struct Scrollbar: Sendable, Equatable {
     public var isAtBottom: Bool { offset + visible >= total }
 }
 
-/// A libghostty-vt terminal: the local replica of a Rex terminal's state.
-///
-/// Rex's server runs the authoritative copy and answers the program's
-/// queries; this replica only parses the same bytes and never writes back.
+/// A libghostty-vt terminal: parses a program's output into a grid, and turns
+/// keys, pastes and the terminal's own replies into the bytes the program reads.
 @MainActor
 public final class TerminalEngine {
     public private(set) var columns: Int
@@ -96,12 +94,16 @@ public final class TerminalEngine {
     public var onSemanticPrompt: ((SemanticPromptEvent) -> Void)?
     public var onTitleChanged: ((String) -> Void)?
     public var onBell: (() -> Void)?
+    /// Bytes the terminal answers the program with (cursor position, colors, …).
+    public var onReply: ((Data) -> Void)?
 
     private(set) var terminal: GhosttyTerminal?
     private var renderState: GhosttyRenderState?
     private var rowIterator: GhosttyRenderStateRowIterator?
     private var rowCells: GhosttyRenderStateRowCells?
     private var callbackBox: Unmanaged<CallbackBox>?
+    var keyEncoder: GhosttyKeyEncoder?
+    var keyEvent: GhosttyKeyEvent?
 
     /// Holds a weak reference back to the engine for C callbacks.
     final class CallbackBox {
@@ -186,34 +188,19 @@ public final class TerminalEngine {
             MainActor.assumeIsolated { box.engine?.onBell?() }
         }
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_BELL, unsafeBitCast(bell, to: UnsafeRawPointer.self))
+
+        let reply: GhosttyTerminalWritePtyFn = { _, userdata, bytes, count in
+            guard let userdata, let bytes, count > 0 else { return }
+            let box = Unmanaged<TerminalEngine.CallbackBox>.fromOpaque(userdata).takeUnretainedValue()
+            let data = Data(bytes: bytes, count: count)
+            MainActor.assumeIsolated { box.engine?.onReply?(data) }
+        }
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_WRITE_PTY, unsafeBitCast(reply, to: UnsafeRawPointer.self))
     }
 
     // MARK: Input
 
-    /// Replace all state with a GHOSTSNP snapshot from the stream.
-    public func restore(snapshot: Data) throws {
-        var restored: GhosttyTerminal?
-        let result: GhosttyResult = snapshot.withUnsafeBytes { raw in
-            var decoder: GhosttySnapshotDecoder?
-            var r = ghostty_snapshot_decoder_new_buf(nil, &decoder, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
-            guard r == GHOSTTY_SUCCESS, let decoder else { return r }
-            defer { ghostty_snapshot_decoder_free(decoder) }
-            var compress = true
-            ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY, &compress)
-            r = ghostty_snapshot_decoder_decode(decoder, &restored)
-            return r
-        }
-        guard result == GHOSTTY_SUCCESS, let restored else {
-            throw TerminalEngineError.ghostty("snapshot decode", result.rawValue)
-        }
-        if let terminal { ghostty_terminal_free(terminal) }
-        terminal = restored
-        columns = Int(value(GHOSTTY_TERMINAL_DATA_COLS, as: UInt16.self) ?? UInt16(columns))
-        rows = Int(value(GHOSTTY_TERMINAL_DATA_ROWS, as: UInt16.self) ?? UInt16(rows))
-        installCallbacks()
-    }
-
-    /// Feed live output from the stream.
+    /// Feed the program's output.
     public func write(_ data: Data) {
         guard let terminal, !data.isEmpty else { return }
         data.withUnsafeBytes { raw in
@@ -221,7 +208,7 @@ public final class TerminalEngine {
         }
     }
 
-    /// Match the size the server applied (from the stream's resize message).
+    /// Change the grid's size (the program is told separately, through its terminal).
     public func resize(columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
         guard let terminal, columns > 0, rows > 0 else { return }
         self.columns = columns

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import TerminalKit
@@ -22,33 +23,42 @@ struct TerminalEngineTests {
         #expect(events.contains(.promptStart))
         #expect(events.contains(.commandEnd(exitCode: 2)))
     }
-}
 
-import RexKit
+    @Test func answersTheProgram() throws {
+        let t = try TerminalEngine(columns: 20, rows: 3)
+        var replies = Data()
+        t.onReply = { replies.append($0) }
+        t.write(Data("ab\u{1b}[6n".utf8))   // where is the cursor?
+        #expect(String(decoding: replies, as: UTF8.self) == "\u{1b}[1;3R")
+    }
 
-/// Feeds a stream captured from a live Rex server, when one is provided.
-@MainActor
-struct CapturedStreamTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["SWIFTTY_STREAM_FIXTURE"] != nil))
-    func decodesCapturedStream() throws {
-        let env = ProcessInfo.processInfo.environment
-        let data = try Data(contentsOf: URL(fileURLWithPath: env["SWIFTTY_STREAM_FIXTURE"]!))
-        let nonce = UInt64(env["SWIFTTY_STREAM_NONCE"] ?? "0") ?? 0
-        var parser = RexStreamParser(nonce: nonce)
-        let t = try TerminalEngine()
-        var sawSnapshot = false, sawResize = false
-        for event in parser.feed(data) {
-            switch event {
-            case .snapshot(let s): try t.restore(snapshot: s); sawSnapshot = true
-            case .output(let o): t.write(o)
-            case .message(.resize(let c, let r, let w, let h, _)): t.resize(columns: c, rows: r, cellWidth: w, cellHeight: h); sawResize = true
-            case .message: break
-            }
-        }
-        #expect(sawSnapshot && sawResize)
-        let f = try #require(t.frame(force: true))
-        let text = f.cells.map { $0.map { $0.text.isEmpty ? " " : $0.text }.joined() }.joined(separator: "\n")
-        #expect(text.contains("swiftty-probe"))
-        print("columns", f.columns, "rows", f.rows)
+    @Test func encodesPastesAndKeys() throws {
+        let t = try TerminalEngine(columns: 20, rows: 3)
+        #expect(String(decoding: t.encode(paste: "a\nb"), as: UTF8.self) == "a\rb")
+        t.write(Data("\u{1b}[?2004h".utf8))
+        #expect(String(decoding: t.encode(paste: "ls"), as: UTF8.self) == "\u{1b}[200~ls\u{1b}[201~")
+        #expect(t.encode(key: .arrowUp) == Data("\u{1b}[A".utf8))
+        t.write(Data("\u{1b}[?1h".utf8))    // application cursor keys
+        #expect(t.encode(key: .arrowUp) == Data("\u{1b}OA".utf8))
+        #expect(t.encode(focused: true) == nil)
+    }
+
+    private func key(_ characters: String, plain: String? = nil, code: UInt16, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                                      context: nil, characters: characters, charactersIgnoringModifiers: plain ?? characters,
+                                      isARepeat: false, keyCode: code))
+    }
+
+    @Test func encodesTypedKeys() throws {
+        let t = try TerminalEngine(columns: 20, rows: 3)
+        #expect(t.encode(try key("a", code: 0x00)) == Data("a".utf8))
+        #expect(t.encode(try key("\r", code: 0x24)) == Data([0x0D]))
+        #expect(t.encode(try key("\u{7f}", code: 0x33)) == Data([0x7F]))
+        #expect(t.encode(try key("\t", code: 0x30)) == Data([0x09]))
+        #expect(t.encode(try key("\u{1b}", code: 0x35)) == Data([0x1B]))
+        // ⌃C interrupts, ⌃D ends input.
+        #expect(t.encode(try key("\u{03}", plain: "c", code: 0x08, flags: .control)) == Data([0x03]))
+        #expect(t.encode(try key("\u{04}", plain: "d", code: 0x02, flags: .control)) == Data([0x04]))
+        #expect(t.encode(try key("\u{F702}", code: 0x7B, flags: [.numericPad, .function])) == Data("\u{1b}[D".utf8))
     }
 }

@@ -1,19 +1,11 @@
 import AppKit
-import RexKit
 import TerminalKit
 import simd
 
 /// Swiftty's terminal colors, one set per appearance.
 enum TerminalTheme {
-    static func rexTheme(dark: Bool) -> RexTheme {
-        let palette = dark ? darkPalette : lightPalette
-        return RexTheme(
-            foreground: dark ? "#E8E8EA" : "#1D1D1F",
-            background: dark ? "#1E1E20" : "#FFFFFF",
-            cursor: dark ? "#E8E8EA" : "#1D1D1F",
-            palette: palette.enumerated().map { "\($0.offset)=\($0.element)" },
-            scheme: dark ? "dark" : "light")
-    }
+    static func foreground(dark: Bool) -> String { dark ? "#E8E8EA" : "#1D1D1F" }
+    static func background(dark: Bool) -> String { dark ? "#1E1E20" : "#FFFFFF" }
 
     // ANSI 0–15, tuned to sit with system colors.
     static let darkPalette = [

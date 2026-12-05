@@ -3,6 +3,8 @@ import Foundation
 /// Commands the user ran: the shell's history file plus what was run in Swiftty.
 @MainActor
 final class CommandHistory {
+    static let shared = CommandHistory()
+
     private(set) var entries: [String] = []   // oldest first, unique
 
     init(loadShellHistory: Bool = true) {

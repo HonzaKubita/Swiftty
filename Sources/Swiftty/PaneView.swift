@@ -55,23 +55,20 @@ struct PaneView: View {
 
     @ViewBuilder private var statusOverlay: some View {
         switch pane.status {
-        case .connecting:
-            ProgressView().controlSize(.small)
-                .padding(10)
-                .glassEffect(.regular, in: .capsule)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
-            ContentUnavailableView("Can't show this terminal", systemImage: "exclamationmark.triangle", description: Text(message))
+            ContentUnavailableView("Can't start a shell", systemImage: "exclamationmark.triangle", description: Text(message))
                 .padding()
                 .glassEffect(.regular, in: .rect(cornerRadius: 20))
                 .padding(40)
         case .exited(let code):
-            Label("Shell exited with code \(code)", systemImage: "power")
+            // Only seen when the shell failed before its first prompt (the tab stays to show why).
+            Label(pane.host.isLocal ? "The shell ended with code \(code)" : "The connection to \(pane.host.name) ended (code \(code))",
+                  systemImage: "power")
                 .font(.callout)
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .glassEffect(.regular, in: .capsule)
                 .padding(.bottom, 16)
-        case .live:
+        case .starting, .live:
             EmptyView()
         }
     }

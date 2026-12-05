@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A native Mac terminal with a real text-field prompt and command blocks.</b><br>
-  Built in Swift with native macOS controls and Liquid Glass, running your shells through <a href="https://www.superlogical.com/rex/docs">Rex</a>.
+  Built in Swift with native macOS controls and Liquid Glass. No text UI: the prompt, completions and status are real, GPU-drawn interface.
 </p>
 
 <p align="center">
@@ -23,16 +23,13 @@
 - **Command blocks.** Every command becomes its own card with its exit status and how long it took. Output is native, selectable text you can copy, drag, or search, and failed commands are outlined in red.
 - **Completions as you type.** After a command, matching files and folders appear right away. <kbd>Tab</kbd> moves through them, <kbd>Return</kbd> uses one, and <kbd>Return</kbd> with nothing picked runs the command. Grey inline suggestions come from your history; <kbd>→</kbd> accepts them.
 - **Fast, faithful terminal.** Full-screen programs like `vim`, `htop`, and `less` get a GPU-drawn terminal powered by Ghostty's terminal engine.
-- **Local and remote in one window.** Put tabs on this Mac and on a Linux server side by side. The sidebar groups them by machine.
-- **Sessions that survive.** Rex keeps your shells running, so quitting Swiftty, or losing your connection, doesn't end them. Your blocks come back when you return.
-- **Quick Terminal.** Press a global hotkey from any app for a full-screen terminal on the display under your pointer. It's always the same session. Swiftty can even stay out of the Dock when no other window is open.
+- **Local and remote in one window.** Put tabs on this Mac and, over ssh, on a Linux server side by side, with the same prompt, blocks and completions on both. The sidebar groups them by machine.
+- **Quick Terminal.** Press a global hotkey from any app for a full-screen terminal on the display under your pointer. Its tabs keep running while it's hidden. Swiftty can even stay out of the Dock when no other window is open.
 - **Safari-style tabs** in the toolbar, rename any tab with a double-click.
 
 ## Requirements
 
 - macOS 27 or later on a Mac with Apple silicon.
-- **[Rex](https://www.superlogical.com/rex/docs)** — Swiftty is a client for Rex, which runs and keeps your shells. Install Rex to use Swiftty on this Mac.
-  No Rex on this Mac? You can still use Swiftty to connect to Rex running on another machine.
 - For the native prompt and command blocks: **zsh** (the macOS default) or **bash 4.4+**. Other shells work as a regular terminal.
 
 ## Install
@@ -40,7 +37,7 @@
 1. Download the zip from the [latest release](https://github.com/HonzaKubita/Swiftty/releases/latest) and unzip it.
 2. Move **Swiftty** to your Applications folder and open it.
 
-Swiftty is signed and notarized by Apple, so it opens without warnings. On first launch it checks whether Rex is installed and walks you through getting started.
+Swiftty is signed and notarized by Apple, so it opens without warnings. Nothing else needs installing.
 
 ### Updates
 
@@ -53,6 +50,7 @@ Swiftty keeps itself up to date: it checks for new versions automatically and in
 | Shortcut | Action |
 | --- | --- |
 | <kbd>⌘</kbd> <kbd>T</kbd> | New tab |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | New tab on… (pick the machine) |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close tab |
 | <kbd>⌘</kbd> <kbd>N</kbd> | New window |
 | <kbd>⌘</kbd> <kbd>1</kbd> … <kbd>9</kbd> | Go to tab |
@@ -64,22 +62,23 @@ Swiftty keeps itself up to date: it checks for new versions automatically and in
 
 In the prompt, <kbd>⇧</kbd> <kbd>Return</kbd> adds a new line, <kbd>↑</kbd> / <kbd>↓</kbd> browse your history, and <kbd>Esc</kbd> hides the completions.
 
-### Remote servers
+### Other machines
 
-Open the **Servers** menu at the bottom of the sidebar and choose **Add Server…**, then enter one of:
+Tabs can run on other machines over ssh, with your keys and `~/.ssh/config`. Nothing needs installing there:
+Swiftty sets up its prompt, blocks and completions when a tab opens.
 
-- `ssh://you@devbox` — connects over ssh with your ssh keys and `~/.ssh/config`. Rex must be installed on that machine.
-- `devbox.your-tailnet.ts.net` or `host:7297` — connects straight to a Rex server that listens on the network.
+- Hosts named in `~/.ssh/config` are listed already.
+- To add another, open the **Hosts** menu at the bottom of the sidebar and choose **Add Host…**, then enter `you@devbox`.
 
-Then add a tab on that server from the Servers menu, or with the **+** next to its name in the sidebar. Servers you add also show up in `rex hosts`, and hosts you add there show up in Swiftty.
+Press <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> to pick the machine for a new tab, or use the **+** next to a machine's name in the sidebar.
+The first tab on a host signs in as ssh normally does (password, key passphrase, host key question); further tabs
+reuse that connection and open at once.
 
-### Sessions
-
-Each window holds one Rex session per machine it has tabs on. Closing a window keeps its sessions running — reopen them from **Servers → Open Session in New Window**. To end a session and all of its tabs, hover its name in the sidebar and click **✕**.
+Shells belong to their tab: closing a tab, a window, or Swiftty ends them. Swiftty asks first when a command is still running.
 
 ### Shell integration
 
-To draw its prompt and blocks, Swiftty starts your shell with a small integration script. It's written to `~/.cache/swiftty/shell` on the machine the shell runs on and loads your usual `.zshrc` / `.bashrc` first, so your setup keeps working. Your shell's own prompt is hidden while Swiftty's is shown.
+To draw its prompt and blocks, Swiftty starts your shell with a small integration script. It's written to `~/.cache/swiftty/shell` on the machine the shell runs on (this Mac, or the one you ssh to) and loads your usual `.zshrc` / `.bashrc` first, so your setup keeps working. Your shell's own prompt is hidden while Swiftty's is shown.
 
 ## Plugins
 
@@ -97,7 +96,4 @@ Swiftty is available under the [MIT License](LICENSE).
 
 ## Acknowledgements
 
-Swiftty is an independent project and isn't affiliated with Superlogical.
-
-- [Rex](https://www.superlogical.com/rex/docs) by Superlogical runs the sessions.
 - [Ghostty](https://ghostty.org)'s libghostty-vt is the terminal engine, and [Sparkle](https://sparkle-project.org) delivers updates. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

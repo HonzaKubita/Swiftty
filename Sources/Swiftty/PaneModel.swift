@@ -1,6 +1,5 @@
 import AppKit
 import Observation
-import RexKit
 import TerminalKit
 
 /// The command that is running now, from shell integration marks.
@@ -17,18 +16,17 @@ struct CommandBlock: Identifiable, Hashable {
     var output: StyledText
     var exitCode: Int32?
     var duration: TimeInterval?
-    /// Rebuilt from the terminal's contents after attaching (no exit code or timing).
-    var restored = false
 
     var failed: Bool { (exitCode ?? 0) != 0 }
 }
 
-/// One Rex terminal block shown in a pane: its stream, engine, and blocks.
+/// One terminal: a shell on its own pseudo-terminal, the engine that reads its output,
+/// and the command blocks built from it.
 @MainActor
 @Observable
 final class PaneModel {
     enum Status: Equatable {
-        case connecting
+        case starting
         case live
         case exited(Int)
         case failed(String)
@@ -46,10 +44,12 @@ final class PaneModel {
         case terminal  // the whole grid: full-screen programs, or shells without integration
     }
 
-    let sessionId: String
-    let blockId: String
+    /// The machine the shell runs on.
+    let host: HostModel
+    /// Called once when the shell ends, after `status` says how.
+    @ObservationIgnored var onExit: (() -> Void)?
 
-    private(set) var status: Status = .connecting
+    private(set) var status: Status = .starting
     private(set) var shellState: ShellState = .unknown
     private(set) var isAlternateScreen = false
     private(set) var title = ""
@@ -70,171 +70,97 @@ final class PaneModel {
 
     /// The shell's state, as plugins see it.
     var shell: ShellSnapshot {
-        ShellSnapshot(cwd: cwd, home: shellValues["core.home"] ?? server?.home, isLocal: server?.isLocal ?? true,
+        ShellSnapshot(cwd: cwd, home: shellValues["core.home"] ?? host.home, isLocal: host.isLocal,
                       lastExitCode: blocks.last?.exitCode, values: shellValues)
     }
 
-    /// The file system of the machine the shell runs on.
-    var host: ShellHost {
-        guard let server, !server.isLocal else { return .local }
-        return ShellHost(id: server.id, isLocal: false) { [weak self] directory, prefix, limit in
-            await self?.listDir(directory, prefix: prefix, limit: limit)
-        }
-    }
+    /// True when the shell got as far as its first prompt.
+    var reachedPrompt: Bool { shellState != .unknown }
 
     @ObservationIgnored let terminalView: TerminalView
     @ObservationIgnored private(set) var engine: TerminalEngine?
-    @ObservationIgnored private(set) weak var server: ServerModel?
-    @ObservationIgnored private var stream: RexTerminalStream?
-    @ObservationIgnored private var streamTask: Task<Void, Never>?
-    @ObservationIgnored private var pendingResize: (Int, Int, Int, Int)?
-    @ObservationIgnored private var resizeTask: Task<Void, Never>?
+    @ObservationIgnored private var process: ShellProcess?
+    @ObservationIgnored private let startDirectory: String?
+    @ObservationIgnored private var grid: (columns: Int, rows: Int, cellWidth: Int, cellHeight: Int)?
     @ObservationIgnored weak var promptView: NSView?
     @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
     @ObservationIgnored private var reports = ShellReportScanner()
-    /// True once the shell has reported its own state; until then Swiftty probes for it.
-    @ObservationIgnored private var shellReports = false
-    @ObservationIgnored private var probeTask: Task<Void, Never>?
-    /// Loading the integration into a shell Swiftty didn't start is tried once.
-    @ObservationIgnored private var adoptTask: Task<Void, Never>?
 
     /// Horizontal space around output: list padding + card padding.
     static let outputInset: CGFloat = 26
 
-    init(sessionId: String, blockId: String, server: ServerModel) {
-        self.sessionId = sessionId
-        self.blockId = blockId
-        self.server = server
+    init(host: HostModel, cwd: String? = nil) {
+        self.host = host
+        startDirectory = cwd
         terminalView = TerminalView()
         terminalView.terminalDelegate = self
         terminalView.sizesGridToBounds = false
         terminalView.rowWindowProvider = { [weak self] frame in self?.liveWindow(for: frame) }
         engine = try? TerminalEngine()
-        wireEngine()
+        engine?.onSemanticPrompt = { [weak self] event in self?.semantic(event) }
+        engine?.onTitleChanged = { [weak self] t in self?.title = t }
+        engine?.onBell = { NSSound.beep() }
+        // Programs ask the terminal things (cursor position, colors): answer them.
+        engine?.onReply = { [weak self] data in self?.process?.write(data) }
         terminalView.engine = engine
         configureTerminalView()
+        applyTheme()
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.applyTheme() }
         }
     }
 
-    private var control: RexControl? { server?.control }
+    // MARK: The shell
 
-    // MARK: Connection
-
+    /// Start the shell, once the pane knows its size (so the shell never sees a wrong one).
     func start() {
-        guard streamTask == nil else { return }
-        streamTask = Task { [weak self] in await self?.run() }
-    }
-
-    func stop() {
-        streamTask?.cancel()
-        adoptTask?.cancel()
-        stream?.close()
-    }
-
-    private func run() async {
-        guard let control else { return }
+        guard process == nil, status == .starting, let grid else { return }
         do {
-            try await control.own(sessionId: sessionId, blockIds: [blockId])
-            applyTheme()
-            if let (c, r, w, h) = pendingResize {
-                try? await control.resize(sessionId: sessionId, blockId: blockId, columns: c, rows: r, cellWidth: w, cellHeight: h)
-            }
-            let ticket = try await control.dataTicket(sessionId: sessionId, blockId: blockId)
-            let stream = try await RexTerminalStream.open(address: server?.address ?? .personal, ticket: ticket.ticket)
-            self.stream = stream
+            process = try ShellProcess(
+                host.launch(cwd: startDirectory), columns: grid.columns, rows: grid.rows,
+                cellWidth: grid.cellWidth, cellHeight: grid.cellHeight,
+                onOutput: { [weak self] in self?.receive($0) },
+                onExit: { [weak self] in self?.exited($0) })
             status = .live
-            for try await event in stream.events {
-                handle(event)
-            }
-            // The stream ended without the shell exiting: Rex closed it.
-            if status == .live, !Task.isCancelled { status = .failed("Rex closed this terminal's connection.") }
-        } catch is CancellationError {
         } catch {
-            if !Task.isCancelled { status = .failed(String(describing: error)) }
+            status = .failed(String(describing: error))
         }
-        streamTask = nil
     }
 
-    private func handle(_ event: RexStreamEvent) {
+    /// End the shell (closing its tab).
+    func stop() {
+        onExit = nil
+        process?.terminate()
+    }
+
+    private func receive(_ data: Data) {
         guard let engine else { return }
-        switch event {
-        case .snapshot(let data):
-            do {
-                try engine.restore(snapshot: data)
-                wireEngine()
-                rebuildFromSnapshot()
-            } catch {
-                status = .failed(String(describing: error))
-            }
-        case .output(let data):
-            // Take the shell's state reports out first, so the state is current
-            // by the time the prompt mark that follows them is handled.
-            let scanned = reports.feed(data)
-            if let latest = scanned.reports.last {
-                shellReports = true
-                probeTask?.cancel()
-                apply(report: latest)
-            }
-            engine.write(scanned.passthrough)
-            let alt = engine.isAlternateScreen
-            if alt != isAlternateScreen {
-                isAlternateScreen = alt
-                configureTerminalView()
-                updateFocus()
-            }
-        case .message(.resize(let c, let r, let w, let h, _)):
-            engine.resize(columns: c, rows: r, cellWidth: w, cellHeight: h)
-        case .message(.theme(let theme)):
-            engine.setDefaultColors(
-                foreground: theme.foreground.flatMap(RGB.init(hex:)),
-                background: theme.background.flatMap(RGB.init(hex:)),
-                cursor: theme.cursor.flatMap(RGB.init(hex:)),
-                palette: Dictionary((theme.palette ?? []).compactMap { entry -> (Int, RGB)? in
-                    let parts = entry.split(separator: "=")
-                    guard parts.count == 2, let i = Int(parts[0]), let c = RGB(hex: String(parts[1])) else { return nil }
-                    return (i, c)
-                }, uniquingKeysWith: { $1 }))
-        case .message(.childExited(let code)):
-            status = .exited(code)
-        case .message(.unknown):
-            break
+        // Take the shell's state reports out first, so the state is current
+        // by the time the prompt mark that follows them is handled.
+        let scanned = reports.feed(data)
+        if let latest = scanned.reports.last { apply(report: latest) }
+        engine.write(scanned.passthrough)
+        let alt = engine.isAlternateScreen
+        if alt != isAlternateScreen {
+            isAlternateScreen = alt
+            configureTerminalView()
+            updateFocus()
         }
         terminalView.refresh()
     }
 
-    private func wireEngine() {
-        engine?.onSemanticPrompt = { [weak self] event in self?.semantic(event) }
-        engine?.onTitleChanged = { [weak self] t in self?.title = t }
-        engine?.onBell = { NSSound.beep() }
-        title = engine?.title ?? ""
+    private func exited(_ code: Int32) {
+        process = nil
+        running = nil
+        status = .exited(Int(code))
+        terminalView.refresh()
+        onExit?()
+        onExit = nil
     }
 
-    /// After a snapshot: rebuild blocks from what's on screen and work out the shell's state.
-    private func rebuildFromSnapshot() {
-        guard let engine, let frame = engine.frame(force: true) else { return }
-        isAlternateScreen = engine.isAlternateScreen
-        let (pre, commands) = engine.capturedHistory()
-        if frame.rowSemantic.contains(where: { $0 != 0 }) || !commands.isEmpty {
-            preamble = pre
-            blocks = commands.map { CommandBlock(id: UUID(), command: $0.command, output: $0.output, restored: true) }
-            let cursorIndex = frame.cursor.y - frame.firstRow
-            let atPrompt = cursorIndex >= 0 && cursorIndex < frame.rowSemantic.count && frame.rowSemantic[cursorIndex] != 0
-            shellState = atPrompt ? .prompt : .running
-            running = atPrompt ? nil : CommandRecord(command: "", startedAt: Date())
-        }
-        configureTerminalView()
-        updateCwd()
-        probeIfSilent()
-        adoptIfPlain()
-        updateFocus()
-        #if DEBUG
-        // Restored panes don't take the autorun when only new sessions should.
-        if shellState == .prompt, ProcessInfo.processInfo.environment["SWIFTTY_AUTORUN_NEW_ONLY"] == nil || blocks.isEmpty {
-            DebugAutorun.next(for: self)
-        }
-        #endif
+    /// Send bytes to the shell.
+    private func send(_ data: Data?) {
+        if let data { process?.write(data) }
     }
 
     // MARK: Shell integration
@@ -246,7 +172,6 @@ final class PaneModel {
             shellState = .prompt
             running = nil
             updateCwd()
-            probeIfSilent()
             #if DEBUG
             DebugAutorun.next(for: self)
             #endif
@@ -284,52 +209,7 @@ final class PaneModel {
 
     private func apply(report values: [String: String]) {
         if values != shellValues { shellValues = values }
-        server?.noteHome(values["core.home"])
-    }
-
-    /// A shell that doesn't report its state (started by an older Swiftty, or one we
-    /// just re-attached to): run the probes ourselves, where we can.
-    private func probeIfSilent() {
-        guard !shellReports, server?.isLocal == true, !cwd.isEmpty else { return }
-        let probes = PluginRegistry.shared.probes
-        let directory = cwd
-        probeTask?.cancel()
-        probeTask = Task { [weak self] in
-            let values = await ShellReport.runLocally(probes: probes, cwd: directory)
-            guard !Task.isCancelled, let self, !self.shellReports, self.cwd == directory else { return }
-            self.apply(report: values)
-        }
-    }
-
-    /// A shell without the integration, idle at its own prompt: Rex starts those itself
-    /// when it brings sessions back after a restart. Load the integration into it, so the
-    /// pane gets the native prompt like any other.
-    private func adoptIfPlain() {
-        guard shellState == .unknown, adoptTask == nil else { return }
-        adoptTask = Task { [weak self] in
-            // A shell Swiftty just started is still reading its startup files: give it time.
-            try? await Task.sleep(for: .milliseconds(1200))
-            await self?.adopt()
-        }
-    }
-
-    private func adopt() async {
-        guard shellState == .unknown, !isAlternateScreen, status == .live, let control, let server else { return }
-        let sid = sessionId, bid = blockId
-        // Only a login shell waiting at its line editor: nothing running in it, and not
-        // one still starting up (that one reads typed input in the terminal's line mode).
-        guard let process = try? await control.terminalProcess(sessionId: sid, blockId: bid),
-              let foreground = process.foreground,
-              let line = ShellIntegration.adoptLine(shell: foreground.name),
-              (process.ancestors ?? []).allSatisfy({ $0.name == "login" }),
-              foreground.pid == process.child?.pid || process.ancestors?.isEmpty == false,
-              let mode = try? await control.inputMode(sessionId: sid, blockId: bid),
-              !mode.echo, !mode.canonical
-        else { return }
-        if server.isLocal { await ShellIntegration.installLocally(probes: PluginRegistry.shared.probes) }
-        guard shellState == .unknown, !isAlternateScreen, status == .live else { return }
-        NSLog("Swiftty: loading shell integration into \(foreground.name) in \(bid)")
-        try? await control.write(sessionId: sid, blockId: bid, line + "\r")
+        host.noteHome(values["core.home"])
     }
 
     // MARK: Terminal view
@@ -405,30 +285,13 @@ final class PaneModel {
     /// Run the prompt's text in the shell.
     func submit(_ text: String) {
         let command = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !command.isEmpty, let control else { return }
-        server?.app?.history.add(command)
+        guard !command.isEmpty, let engine, process != nil else { return }
+        CommandHistory.shared.add(command)
         promptText = ""
         terminalView.scrollToBottom()
-        let sid = sessionId, bid = blockId
-        Task {
-            do {
-                try await control.paste(sessionId: sid, blockId: bid, command)
-                try await control.sendKey(sessionId: sid, blockId: bid, RexKeyEvent(
-                    key: "enter", mods: "", consumedMods: "", text: "", unshiftedCodepoint: 13))
-            } catch {
-                NSLog("Swiftty: submit failed: \(error)")
-            }
-        }
-    }
-
-    /// Directory listing on the machine the shell runs on (for completion on remote servers).
-    func listDir(_ path: String, prefix: String, limit: Int = 300) async -> [DirectoryEntry]? {
-        guard let control else { return nil }
-        guard let listing = try? await control.listDir(sessionId: sessionId, blockId: blockId, path: path,
-                                                       prefix: prefix, limit: limit),
-              listing.status == nil || listing.status == "ok" else { return nil }
-        server?.noteHome(listing.home)
-        return (listing.entries ?? []).map { DirectoryEntry(name: $0.name, isDirectory: !($0.file ?? false)) }
+        // The shell's line editor takes it as a paste, then Return runs it.
+        send(engine.encode(paste: command))
+        send(engine.encode(key: .enter) ?? Data([0x0D]))
     }
 
     /// Run a finished block's command again.
@@ -439,28 +302,29 @@ final class PaneModel {
 
     /// Send a control character to the shell (e.g. ⌃C from the prompt).
     func sendControl(_ letter: Character) {
-        guard let control, let scalar = letter.unicodeScalars.first else { return }
-        let sid = sessionId, bid = blockId
-        Task {
-            try? await control.sendKey(sessionId: sid, blockId: bid, RexKeyEvent(
-                key: "key_\(letter)", mods: "ctrl", consumedMods: "", text: "", unshiftedCodepoint: Int(scalar.value)))
-        }
+        guard let ascii = letter.asciiValue else { return }
+        send(Data([ascii & 0x1F]))
     }
 
     /// ⌘K: remove the blocks and clear the terminal.
     func clearScreen() {
         preamble = StyledText()
         blocks.removeAll()
-        guard let control else { return }
-        let sid = sessionId, bid = blockId
-        Task { _ = try? await control.blockMethod(sessionId: sid, blockId: bid, "clear") }
+        guard !isAlternateScreen else { return }
+        // Clear our own copy (screen and scrollback); at a prompt, have the shell draw it again.
+        engine?.write(Data("\u{1b}[H\u{1b}[2J\u{1b}[3J".utf8))
+        if shellState == .prompt { send(Data([0x0C])) }
+        terminalView.refresh()
     }
 
     private func applyTheme() {
-        guard let control else { return }
         let dark = NSApp.effectiveAppearance.isDark
-        let sid = sessionId, bid = blockId
-        Task { try? await control.setTheme(sessionId: sid, blockId: bid, TerminalTheme.rexTheme(dark: dark)) }
+        engine?.setDefaultColors(
+            foreground: RGB(hex: TerminalTheme.foreground(dark: dark)),
+            background: RGB(hex: TerminalTheme.background(dark: dark)),
+            cursor: RGB(hex: TerminalTheme.foreground(dark: dark)),
+            palette: Dictionary(uniqueKeysWithValues: (dark ? TerminalTheme.darkPalette : TerminalTheme.lightPalette)
+                .enumerated().compactMap { i, hex in RGB(hex: hex).map { (i, $0) } }))
         terminalView.refresh()
     }
 }
@@ -468,34 +332,27 @@ final class PaneModel {
 // MARK: - TerminalViewDelegate
 
 extension PaneModel: TerminalViewDelegate {
-    func terminalView(_ view: TerminalView, sendKey event: RexKeyEvent) {
-        guard let control else { return }
-        let sid = sessionId, bid = blockId
-        Task { try? await control.sendKey(sessionId: sid, blockId: bid, event) }
+    func terminalView(_ view: TerminalView, send data: Data) {
+        send(data)
     }
 
     func terminalView(_ view: TerminalView, paste text: String) {
-        guard let control else { return }
-        let sid = sessionId, bid = blockId
-        Task { try? await control.paste(sessionId: sid, blockId: bid, text) }
+        send(engine?.encode(paste: text))
     }
 
     func terminalView(_ view: TerminalView, didResizeTo columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
-        pendingResize = (columns, rows, cellWidth, cellHeight)
-        guard status == .live || streamTask != nil, let control else { return }
-        resizeTask?.cancel()
-        let sid = sessionId, bid = blockId
-        resizeTask = Task {
-            try? await Task.sleep(for: .milliseconds(60))
-            guard !Task.isCancelled else { return }
-            try? await control.resize(sessionId: sid, blockId: bid, columns: columns, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight)
+        grid = (columns, rows, cellWidth, cellHeight)
+        engine?.resize(columns: columns, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight)
+        if let process {
+            process.resize(columns: columns, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight)
+        } else {
+            start()
         }
+        terminalView.refresh()
     }
 
     func terminalViewFocusChanged(_ view: TerminalView, focused: Bool) {
-        guard let control else { return }
-        let sid = sessionId, bid = blockId
-        Task { try? await control.sendFocus(sessionId: sid, blockId: bid, focused: focused) }
+        send(engine?.encode(focused: focused))
     }
 }
 
@@ -519,9 +376,6 @@ enum DebugAutorun {
 
     static func next(for pane: PaneModel) {
         guard var q = queue, !q.isEmpty else { return }
-        // SWIFTTY_AUTORUN_SESSION pins the commands to one session (by label).
-        if let label = ProcessInfo.processInfo.environment["SWIFTTY_AUTORUN_SESSION"],
-           pane.server?.sessions.first(where: { $0.sessionId == pane.sessionId })?.label != label { return }
         if owner == nil { owner = pane }
         guard owner === pane else { return }
         // One command at a time: wait until the previous one has finished.

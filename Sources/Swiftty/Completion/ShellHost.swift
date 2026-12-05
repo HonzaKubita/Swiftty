@@ -6,13 +6,16 @@ struct DirectoryEntry: Sendable, Hashable {
     var isExecutable = false
 }
 
-/// The file system of the machine a shell runs on: this Mac, or a remote server through Rex.
+/// The file system of the machine a shell runs on: this Mac, or another machine over ssh.
 struct ShellHost: Sendable {
     /// Identifies the machine (for caches).
     var id: String
     var isLocal: Bool
     /// Entries of `directory` whose names start with `prefix`; nil when it can't be read.
     var list: @Sendable (_ directory: String, _ prefix: String, _ limit: Int) async -> [DirectoryEntry]?
+    /// The names of the files in several folders at once, when the machine can answer that
+    /// in one go (a remote one: one round trip instead of one per PATH folder).
+    var names: (@Sendable (_ directories: [String]) async -> [String]?)?
 
     static let local = ShellHost(id: "local", isLocal: true) { directory, prefix, limit in
         await Task.detached(priority: .userInitiated) { () -> [DirectoryEntry]? in
@@ -92,11 +95,12 @@ actor ExecutableIndex {
         let task = Task.detached(priority: .userInitiated) { () -> [String] in
             var seen = Set<String>()
             let dirs = path.split(separator: ":").map(String.init).filter { seen.insert($0).inserted }
+            if let names = host.names, let found = await names(dirs) { return Array(Set(found)).sorted() }
             let found = await withTaskGroup(of: [String].self) { group in
                 for dir in dirs {
                     group.addTask {
                         let entries = await host.list(dir, "", 5000) ?? []
-                        // Rex doesn't report the executable bit: on remote machines every file counts.
+                        // Remote listings don't say which files are executable: there, every file counts.
                         return entries.filter { !$0.isDirectory && ($0.isExecutable || !host.isLocal) }.map(\.name)
                     }
                 }

@@ -7,21 +7,17 @@
 [ -n "$_SWIFTTY_LOADED" ] && return
 _SWIFTTY_LOADED=1
 
-# SWIFTTY_ADOPT: loaded into a shell that already ran its startup files.
-if [ -z "$SWIFTTY_ADOPT" ]; then
-  # Login-shell startup files first, as a login shell would read them.
-  [ -r /etc/profile ] && . /etc/profile
-  if [ -r "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile"
-  elif [ -r "$HOME/.bash_login" ]; then . "$HOME/.bash_login"
-  elif [ -r "$HOME/.profile" ]; then . "$HOME/.profile"
-  fi
-  # Most .bash_profile files load .bashrc; load it if this one didn't.
-  if [ -z "$_SWIFTTY_BASHRC_DONE" ] && [ -r "$HOME/.bashrc" ] && ! grep -q bashrc "$HOME/.bash_profile" 2>/dev/null; then
-    _SWIFTTY_BASHRC_DONE=1
-    . "$HOME/.bashrc"
-  fi
+# Login-shell startup files first, as a login shell would read them.
+[ -r /etc/profile ] && . /etc/profile
+if [ -r "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile"
+elif [ -r "$HOME/.bash_login" ]; then . "$HOME/.bash_login"
+elif [ -r "$HOME/.profile" ]; then . "$HOME/.profile"
 fi
-unset SWIFTTY_ADOPT
+# Most .bash_profile files load .bashrc; load it if this one didn't.
+if [ -z "$_SWIFTTY_BASHRC_DONE" ] && [ -r "$HOME/.bashrc" ] && ! grep -q bashrc "$HOME/.bash_profile" 2>/dev/null; then
+  _SWIFTTY_BASHRC_DONE=1
+  . "$HOME/.bashrc"
+fi
 
 export SWIFTTY=1
 export TERM_PROGRAM=Swiftty

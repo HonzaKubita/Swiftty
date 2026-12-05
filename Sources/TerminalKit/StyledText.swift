@@ -162,12 +162,6 @@ public struct StyledText: Sendable, Hashable {
     }
 }
 
-/// A finished command recovered from the terminal's contents.
-public struct CapturedCommand: Sendable {
-    public var command: String
-    public var output: StyledText
-}
-
 extension TerminalEngine {
     private func gridRef(tag: GhosttyPointTag, x: Int, y: Int) -> GhosttyGridRef? {
         guard let terminal else { return nil }
@@ -244,37 +238,5 @@ extension TerminalEngine {
             }
         }
         return StyledText()
-    }
-
-    /// Rebuild finished commands from everything on screen, e.g. after attaching.
-    /// The last prompt (where the shell waits now, or the running command) is left out.
-    public func capturedHistory() -> (preamble: StyledText, commands: [CapturedCommand]) {
-        let total = totalRows
-        guard total > 0 else { return (StyledText(), []) }
-        var prompts: [Int] = []
-        for y in 0..<total where semantic(screenRow: y) == 1 { prompts.append(y) }
-        var preamble = StyledText()
-        if let first = prompts.first, first > 0, let sel = rowSelection(screenRows: 0...(first - 1)),
-           let vt = format(sel, vt: true) {
-            preamble = StyledText.parse(vt: vt)
-        } else if prompts.isEmpty, let vt = format(nil, vt: true) {
-            preamble = StyledText.parse(vt: vt)
-        }
-        var commands: [CapturedCommand] = []
-        for (i, p) in prompts.enumerated() where i < prompts.count - 1 {
-            let next = prompts[i + 1]
-            // The command line: the prompt row and any continuation rows.
-            var last = p
-            while last + 1 < next, semantic(screenRow: last + 1) == 2 { last += 1 }
-            let command = rowSelection(screenRows: p...last).flatMap { format($0, vt: false) }?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            var output = StyledText()
-            if last + 1 < next, let sel = outputSelection(screenRow: last + 1), let vt = format(sel, vt: true) {
-                output = StyledText.parse(vt: vt)
-            }
-            if command.isEmpty && output.isEmpty { continue }
-            commands.append(CapturedCommand(command: command, output: output))
-        }
-        return (preamble, commands)
     }
 }

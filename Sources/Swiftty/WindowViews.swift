@@ -1,24 +1,20 @@
 import AppKit
-import RexKit
 import SwiftUI
 
-/// One Swiftty window. It holds one Rex session per server it has tabs on; the sidebar
-/// groups the tabs by server, and the toolbar shows them as Safari-style tabs.
-struct SessionWindowView: View {
-    @Binding var groupId: String?
+/// One Swiftty window: tabs in the toolbar (Safari style) and in the sidebar, grouped by
+/// the host they run on.
+struct TerminalWindowView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.openWindow) private var openWindow
     @State private var state: WindowState?
     @State private var nsWindow: NSWindow?
-    @State private var addingServer = false
-    @State private var claimed = false
+    @State private var addingHost = false
     @State private var detailWidth: CGFloat = 800
     @State private var showingWelcome = false
 
     var body: some View {
         NavigationSplitView {
             if let state {
-                TabsSidebar(state: state, addingServer: $addingServer)
+                TabsSidebar(state: state, addingHost: $addingHost)
                     .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
             }
         } detail: {
@@ -33,13 +29,12 @@ struct SessionWindowView: View {
                     }
                 }
         }
-        .navigationTitle(title)
+        .navigationTitle(state?.selectedTab?.title ?? "Swiftty")
         .toolbar(removing: .title)
         .hostPicker(state)
-        .sheet(isPresented: $addingServer) { AddServerSheet() }
-        .sheet(isPresented: $showingWelcome) {
-            OnboardingView { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { addingServer = true } }
-        }
+        .closeConfirmation(state)
+        .sheet(isPresented: $addingHost) { AddHostSheet() }
+        .sheet(isPresented: $showingWelcome) { OnboardingView() }
         .onReceive(NotificationCenter.default.publisher(for: .showWelcome)) { _ in
             if nsWindow?.isKeyWindow == true || app.normalWindowCount <= 1 { showingWelcome = true }
         }
@@ -50,38 +45,25 @@ struct SessionWindowView: View {
         })
         .focusedSceneValue(\.windowState, state)
         .onAppear {
-            app.start()
-            if state == nil { state = WindowState(app: app) }
-            state?.groupId = groupId
-            claimIfNeeded()
+            if state == nil {
+                let state = WindowState(app: app)
+                var first = app.hostForNextWindow ?? app.local
+                #if DEBUG
+                // SWIFTTY_DEBUG_HOST=<ssh destination>: the first window opens there.
+                if let destination = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_HOST"], app.normalWindowCount == 0 {
+                    first = app.host("ssh:" + destination) ?? HostModel(name: destination, destination: destination, source: .added)
+                }
+                #endif
+                state.newTab(on: first)
+                app.hostForNextWindow = nil
+                self.state = state
+            }
             register()
-            if !app.settings.onboardingDone, app.normalWindowCount == 0 {
+            if !app.settings.onboardingDone, app.normalWindowCount <= 1 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showingWelcome = true }
             }
         }
-        .onChange(of: groupId) {
-            state?.groupId = groupId
-            state?.validate()
-            register()
-        }
-        .onChange(of: app.connectedCount) {
-            claimIfNeeded()
-            state?.validate()
-            #if DEBUG
-            if app.local?.connection == .connected, ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_NEW_SESSION"] != nil,
-               !DebugFlags.newSessionDone {
-                DebugFlags.newSessionDone = true
-                Task {
-                    try? await Task.sleep(for: .seconds(2))
-                    app.newSessionWindow(on: app.local, label: ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_NEW_SESSION_LABEL"]) {
-                        openWindow(value: $0)
-                    }
-                }
-            }
-            #endif
-        }
         .onChange(of: state?.isEmpty) { if state?.isEmpty == true { nsWindow?.close() } }
-        .onChange(of: state?.tabs) { state?.validate() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             if let w = note.object as? NSWindow, w === nsWindow { app.windowClosed(w) }
         }
@@ -92,63 +74,36 @@ struct SessionWindowView: View {
         app.register(nsWindow, state: state)
     }
 
-    /// A window that opened without a group: at launch it restores saved windows,
-    /// later (⌘N) it starts a new session on this Mac.
-    private func claimIfNeeded() {
-        guard groupId == nil, !claimed, app.anyConnected else { return }
-        claimed = true
-        Task {
-            if let (id, others) = await app.groupForEmptyWindow() {
-                groupId = id
-                for other in others { openWindow(value: other) }
-            } else {
-                nsWindow?.close()
-            }
-        }
-    }
-
     @ViewBuilder private var detail: some View {
-        if let state, let tab = state.selectedTab, let server = app.server(tab.serverId), let window = app.window(tab) {
-            RexWindowView(server: server, sessionId: tab.sessionId, window: window)
-                .id(tab)
+        if let tab = state?.selectedTab {
+            PaneView(pane: tab.pane, isFocused: true)
+                .id(tab.id)
                 .transition(.opacity)
-        } else if let state, !state.refs.isEmpty, state.selectedServer?.connection ?? app.local?.connection == .connected {
-            ContentUnavailableView {
-                Label("No tabs", systemImage: "rectangle.dashed")
-            } actions: {
-                Button("New Tab") { state.newTab() }.buttonStyle(.glassProminent)
-            }
-        } else if !app.anyConnected, case .failed(let message)? = app.local?.connection {
-            ContentUnavailableView {
-                Label(app.isRexInstalledLocally ? "Can't reach Rex" : "No Rex server yet",
-                      systemImage: app.isRexInstalledLocally ? "bolt.horizontal.circle" : "server.rack")
-            } description: {
-                Text(app.isRexInstalledLocally ? message
-                     : "Install Rex to use Swiftty on this Mac, or connect to a Rex server on another machine.")
-            } actions: {
-                HStack {
-                    Button("Add Server…") { addingServer = true }.buttonStyle(.glassProminent)
-                    if app.isRexInstalledLocally {
-                        Button("Try Again") { app.local?.retry() }.buttonStyle(.glass)
-                    } else {
-                        Link("Get Rex", destination: URL(string: "https://www.superlogical.com/rex/docs")!)
-                            .buttonStyle(.glass)
-                        Button("Check Again") { app.local?.retry() }.buttonStyle(.glass)
-                    }
-                }
-            }
         } else {
-            ProgressView("Connecting to Rex…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            Color(nsColor: .textBackgroundColor)
         }
-    }
-
-    private var title: String {
-        state?.selectedTab.map { app.tabTitle($0) } ?? "Swiftty"
     }
 }
 
 extension FocusedValues {
     @Entry var windowState: WindowState?
+}
+
+extension View {
+    /// Asks before closing a tab that still has a command running.
+    func closeConfirmation(_ state: WindowState?) -> some View {
+        confirmationDialog(
+            "Close “\(state?.closing?.title ?? "")”?",
+            isPresented: Binding(get: { state?.closing != nil }, set: { if !$0 { state?.closing = nil } }),
+            titleVisibility: .visible,
+            presenting: state?.closing
+        ) { tab in
+            Button("Close Tab", role: .destructive) { state?.close(tab) }
+            Button("Cancel", role: .cancel) { state?.closing = nil }
+        } message: { _ in
+            Text("A command is still running in it. Closing the tab ends it.")
+        }
+    }
 }
 
 /// Safari-style tabs: equal widths sharing the toolbar, a soft fill on every tab, and
@@ -169,7 +124,7 @@ struct TabStrip: View {
             ScrollView(.horizontal) {
                 GlassEffectContainer(spacing: spacing) {
                     HStack(spacing: spacing) {
-                        ForEach(state.tabs, id: \.self) { tab in
+                        ForEach(state.tabs) { tab in
                             TabChip(state: state, tab: tab, selected: tab == state.selectedTab, namespace: glass)
                                 .frame(width: tabWidth)
                         }
@@ -196,29 +151,26 @@ struct TabStrip: View {
 
 struct TabChip: View {
     let state: WindowState
-    let tab: TabRef
+    let tab: TabModel
     let selected: Bool
     let namespace: Namespace.ID
-    @Environment(AppModel.self) private var app
     @State private var hovering = false
     @State private var renaming = false
 
     var body: some View {
-        let running = app.focusedPane(in: tab)?.runningCommand != nil
-        let remote = app.server(tab.serverId).flatMap { $0.isLocal ? nil : $0.name }
         ZStack {
             HStack(spacing: 5) {
-                if running { ProgressView().controlSize(.mini) }
-                if let remote {
-                    Image(systemName: "server.rack").font(.system(size: 9)).foregroundStyle(.secondary).help(remote)
+                if tab.isBusy { ProgressView().controlSize(.mini) }
+                if !tab.host.isLocal {
+                    Image(systemName: "server.rack").font(.system(size: 9)).foregroundStyle(.secondary).help(tab.host.name)
                 }
                 if renaming {
-                    RenameField(initial: app.customName(tab) ?? "", placeholder: app.tabTitle(tab)) { name in
+                    RenameField(initial: tab.customName ?? "", placeholder: tab.title) { name in
                         renaming = false
-                        if let name { app.renameTab(tab, to: name) }
+                        if let name { tab.customName = name }
                     }
                 } else {
-                    Text(app.tabTitle(tab))
+                    Text(tab.title)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .font(.system(size: 12, weight: selected ? .semibold : .regular))
@@ -229,7 +181,7 @@ struct TabChip: View {
             HStack {
                 if hovering && !renaming {
                     Button {
-                        state.closeTab(tab)
+                        state.requestClose(tab)
                     } label: {
                         Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).frame(width: 18, height: 18)
                     }
@@ -252,18 +204,27 @@ struct TabChip: View {
         }
         .contentShape(.capsule)
         .glassEffect(selected ? .regular.interactive() : .identity, in: .capsule)
-        .glassEffectID(tab, in: namespace)
+        .glassEffectID(tab.id, in: namespace)
         .onTapGesture(count: 2) { renaming = true }
         .onTapGesture { state.select(tab) }
         .onHover { h in withAnimation(.snappy(duration: 0.12)) { hovering = h } }
-        .contextMenu {
-            Button("Rename Tab…") { renaming = true }
-            if app.customName(tab) != nil {
-                Button("Use Automatic Name") { app.renameTab(tab, to: "") }
-            }
-            Divider()
-            Button("Close Tab") { state.closeTab(tab) }
+        .contextMenu { TabMenu(state: state, tab: tab, renaming: $renaming) }
+    }
+}
+
+/// What a right-click on a tab offers.
+struct TabMenu: View {
+    let state: WindowState
+    let tab: TabModel
+    @Binding var renaming: Bool
+
+    var body: some View {
+        Button("Rename Tab…") { renaming = true }
+        if tab.customName?.isEmpty == false {
+            Button("Use Automatic Name") { tab.customName = nil }
         }
+        Divider()
+        Button("Close Tab", role: .destructive) { state.requestClose(tab) }
     }
 }
 
@@ -296,96 +257,54 @@ struct RenameField: View {
     }
 }
 
-/// A session the user asked to close, waiting for confirmation.
-struct PendingClose: Identifiable {
-    let ref: SessionRef
-    let label: String
-    var id: SessionRef { ref }
-}
-
-/// The window's tabs, grouped by server. Each group is one Rex session.
+/// The window's tabs, grouped by the host they run on.
 struct TabsSidebar: View {
     let state: WindowState
-    @Binding var addingServer: Bool
-    @Environment(AppModel.self) private var app
-    @State private var closing: PendingClose?
+    @Binding var addingHost: Bool
 
     var body: some View {
-        List(selection: Binding<TabRef?>(get: { state.selectedTab }, set: { if let t = $0 { state.selectedTab = t } })) {
-            ForEach(state.sections, id: \.ref) { section in
+        List(selection: Binding<TabModel.ID?>(
+            get: { state.selectedTab?.id },
+            set: { id in if let tab = state.tabs.first(where: { $0.id == id }) { state.selectedTab = tab } })
+        ) {
+            ForEach(state.sections, id: \.host.id) { section in
                 Section {
-                    ForEach(section.tabs, id: \.self) { tab in
-                        TabRow(state: state, tab: tab).tag(tab)
+                    ForEach(section.tabs) { tab in
+                        TabRow(state: state, tab: tab).tag(tab.id)
                     }
                 } header: {
-                    SessionHeader(state: state, server: section.server, ref: section.ref) { close(section.ref, section.server) }
+                    HostHeader(state: state, host: section.host)
                 }
             }
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
             HStack {
-                SessionsMenu(state: state, addingServer: $addingServer) { close($0, app.server($0.serverId)) }
+                HostsMenu(state: state, addingHost: $addingHost)
                 Spacer()
             }
             .padding(10)
         }
-        .confirmationDialog(
-            "Close “\(closing?.label ?? "")”?",
-            isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
-            titleVisibility: .visible,
-            presenting: closing
-        ) { c in
-            Button("Close Session", role: .destructive) {
-                app.closeSession(c.ref)
-                closing = nil
-            }
-            Button("Cancel", role: .cancel) { closing = nil }
-        } message: { _ in
-            Text("Every tab and shell in it ends.")
-        }
-    }
-
-    private func close(_ ref: SessionRef, _ server: ServerModel?) {
-        let label = server?.sessions.first { $0.sessionId == ref.sessionId }.map { server!.label(for: $0) } ?? "session"
-        if app.settings.confirmCloseSession {
-            closing = PendingClose(ref: ref, label: label)
-        } else {
-            app.closeSession(ref)
-        }
     }
 }
 
-/// A server group's header: where these tabs run, plus new-tab and close-session buttons.
-struct SessionHeader: View {
+/// A host group's header: where these tabs run, plus a new-tab button.
+struct HostHeader: View {
     let state: WindowState
-    let server: ServerModel
-    let ref: SessionRef
-    let close: () -> Void
+    let host: HostModel
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: server.isLocal ? "laptopcomputer" : "server.rack")
-            Text(server.isLocal ? "This Mac" : server.name).lineLimit(1)
-            if case .failed(let message) = server.connection {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help(message)
-            } else if server.connection == .connecting {
-                ProgressView().controlSize(.mini)
-            }
+            Image(systemName: host.symbol)
+            Text(host.title).lineLimit(1)
             Spacer(minLength: 8)
-            HStack(spacing: 2) {
-                Button {
-                    state.newTab(on: server)
-                } label: {
-                    Image(systemName: "plus").frame(width: 20, height: 20).contentShape(Rectangle())
-                }
-                .help("New Tab on \(server.isLocal ? "This Mac" : server.name)")
-                Button(action: close) {
-                    Image(systemName: "xmark").frame(width: 20, height: 20).contentShape(Rectangle())
-                }
-                .help("Close this session (ends its tabs)")
+            Button {
+                state.newTab(on: host)
+            } label: {
+                Image(systemName: "plus").frame(width: 20, height: 20).contentShape(Rectangle())
             }
+            .help("New Tab on \(host.title)")
             .buttonStyle(.plain)
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(.secondary)
@@ -395,77 +314,61 @@ struct SessionHeader: View {
         .contentShape(Rectangle())
         .onHover { h in withAnimation(.snappy(duration: 0.12)) { hovering = h } }
         .contextMenu {
-            Button("New Tab") { state.newTab(on: server) }
-            Divider()
-            Button("Close Session…", role: .destructive, action: close)
+            Button("New Tab") { state.newTab(on: host) }
         }
     }
 }
 
-/// Add tabs from other servers, open other sessions in their own windows, manage servers.
-struct SessionsMenu: View {
+/// Open tabs and windows on other hosts, and manage the host list.
+struct HostsMenu: View {
     let state: WindowState
-    @Binding var addingServer: Bool
-    let close: (SessionRef) -> Void
+    @Binding var addingHost: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Menu {
             Section("New Tab On") {
-                ForEach(app.servers) { server in
-                    Button(server.isLocal ? "This Mac" : server.name,
-                           systemImage: server.isLocal ? "laptopcomputer" : "server.rack") {
-                        state.newTab(on: server)
-                    }
-                    .disabled(server.connection != .connected)
+                ForEach(app.hosts) { host in
+                    Button(host.title, systemImage: host.symbol) { state.newTab(on: host) }
                 }
             }
-            Menu("Open Session in New Window") {
-                ForEach(app.servers) { server in
-                    Section(server.isLocal ? "This Mac" : server.name) {
-                        ForEach(app.visibleSessions(on: server)) { session in
-                            let ref = SessionRef(serverId: server.id, sessionId: session.sessionId)
-                            Button(server.label(for: session)) { app.show(ref) { openWindow(value: $0) } }
-                                .disabled(state.refs.contains(ref))
-                        }
-                        Button("New Session", systemImage: "plus") {
-                            app.newSessionWindow(on: server) { openWindow(value: $0) }
-                        }
-                        .disabled(server.connection != .connected)
+            Menu("New Window On") {
+                ForEach(app.hosts) { host in
+                    Button(host.title, systemImage: host.symbol) {
+                        app.hostForNextWindow = host
+                        openWindow(id: "main")
                     }
                 }
             }
             Divider()
-            Button("Add Server…", systemImage: "server.rack") { addingServer = true }
-            ForEach(app.servers.filter { !$0.isLocal }) { server in
-                Button("Remove \(server.name)", systemImage: "trash", role: .destructive) { app.removeHost(server) }
+            Button("Add Host…", systemImage: "plus") { addingHost = true }
+            ForEach(app.hosts.filter { $0.source == .added }) { host in
+                Button("Remove \(host.name)", systemImage: "trash", role: .destructive) { app.removeHost(host) }
             }
         } label: {
-            Label("Servers", systemImage: "rectangle.stack")
+            Label("Hosts", systemImage: "server.rack")
         }
         .menuIndicator(.hidden)
         .buttonStyle(.glass)
         .fixedSize()
-        .help("Tabs on other servers, other sessions, and servers")
+        .help("Tabs and windows on other machines, over ssh")
     }
 }
 
 /// One tab in the sidebar: its title, folder, and a close button on hover.
 struct TabRow: View {
     let state: WindowState
-    let tab: TabRef
-    @Environment(AppModel.self) private var app
+    let tab: TabModel
     @State private var hovering = false
     @State private var renaming = false
 
     var body: some View {
-        let pane = app.focusedPane(in: tab)
-        let title = app.tabTitle(tab)
-        let path = pane.map { abbreviated($0.cwd) } ?? ""
+        let title = tab.title
+        let path = tab.path
         HStack(spacing: 8) {
             Group {
-                if pane?.runningCommand != nil {
+                if tab.isBusy {
                     ProgressView().controlSize(.mini)
                 } else {
                     Image(systemName: "terminal").foregroundStyle(.secondary)
@@ -474,9 +377,9 @@ struct TabRow: View {
             .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 if renaming {
-                    RenameField(initial: app.customName(tab) ?? "", placeholder: title) { name in
+                    RenameField(initial: tab.customName ?? "", placeholder: title) { name in
                         renaming = false
-                        if let name { app.renameTab(tab, to: name) }
+                        if let name { tab.customName = name }
                     }
                     .multilineTextAlignment(.leading)
                 } else {
@@ -489,7 +392,7 @@ struct TabRow: View {
             Spacer(minLength: 4)
             if hovering && !renaming {
                 Button {
-                    state.closeTab(tab)
+                    state.requestClose(tab)
                 } label: {
                     Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
                 }
@@ -500,22 +403,7 @@ struct TabRow: View {
             }
         }
         .onHover { h in withAnimation(.snappy(duration: 0.12)) { hovering = h } }
-        .contextMenu {
-            Button("Rename Tab…") { renaming = true }
-            if app.customName(tab) != nil {
-                Button("Use Automatic Name") { app.renameTab(tab, to: "") }
-            }
-            Divider()
-            Button("Close Tab", role: .destructive) { state.closeTab(tab) }
-        }
-    }
-
-    private func abbreviated(_ cwd: String) -> String {
-        guard !cwd.isEmpty else { return "" }
-        if let home = app.server(tab.serverId)?.home, cwd == home || cwd.hasPrefix(home + "/") {
-            return "~" + cwd.dropFirst(home.count)
-        }
-        return cwd
+        .contextMenu { TabMenu(state: state, tab: tab, renaming: $renaming) }
     }
 }
 
@@ -540,47 +428,40 @@ struct WindowAccessor: NSViewRepresentable {
     }
 }
 
-/// Add a remote Rex server to the host list shared with `rex hosts`.
-struct AddServerSheet: View {
+/// Add a machine to open tabs on. ssh does the connecting, with the person's keys and config.
+struct AddHostSheet: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var label = ""
-    @State private var address = ""
+    @State private var name = ""
+    @State private var destination = ""
     @State private var error: String?
-    @State private var working = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("Add Remote Server", systemImage: "server.rack").font(.title2.weight(.semibold))
-            Text("Connect to a Rex server on another machine. Swiftty adds it to your Rex hosts, so `rex -S` can use it too.")
+            Label("Add Host", systemImage: "server.rack").font(.title2.weight(.semibold))
+            Text("Tabs on another machine run over ssh, with your keys and ssh config. Nothing needs installing there: Swiftty sets up its prompt and command blocks when a tab opens.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Form {
-                TextField("Name", text: $label, prompt: Text("devbox"))
-                TextField("Address", text: $address, prompt: Text("ssh://you@devbox"))
+                TextField("Connect to", text: $destination, prompt: Text("you@devbox"))
+                TextField("Name", text: $name, prompt: Text(destination.isEmpty ? "devbox" : destination))
             }
             .formStyle(.grouped)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("**ssh://user@host** connects over ssh with your keys and ssh config. Rex must be installed there.")
-                Text("**host.tailnet.ts.net** or **host:7297** connects straight to a server that listens on the network.")
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            Text("Hosts in **~/.ssh/config** are listed already; they don't need adding.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button {
-                    add()
-                } label: {
-                    if working { ProgressView().controlSize(.small) } else { Text("Add Server") }
-                }
-                .buttonStyle(.glassProminent)
-                .keyboardShortcut(.defaultAction)
-                .disabled(label.trimmingCharacters(in: .whitespaces).isEmpty || address.isEmpty || working)
+                Button("Add Host") { add() }
+                    .buttonStyle(.glassProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(destination.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(24)
@@ -588,98 +469,15 @@ struct AddServerSheet: View {
     }
 
     private func add() {
-        working = true
-        error = nil
-        let label = self.label.trimmingCharacters(in: .whitespaces)
-        var address = self.address.trimmingCharacters(in: .whitespaces)
-        // A bare user@host means ssh.
-        if !address.contains("://"), address.contains("@") { address = "ssh://" + address }
-        Task {
-            do {
-                try await app.addHost(label: label, address: address)
-                dismiss()
-            } catch {
-                self.error = (error as? RexError)?.message ?? String(describing: error)
-            }
-            working = false
+        do {
+            try app.addHost(name: name.trimmingCharacters(in: .whitespaces),
+                            destination: destination.trimmingCharacters(in: .whitespaces))
+            dismiss()
+        } catch {
+            self.error = (error as? AppModel.HostError)?.message ?? String(describing: error)
         }
     }
 }
-
-/// Lays out a Rex window's blocks (splits) and floating layers.
-struct RexWindowView: View {
-    let server: ServerModel
-    let sessionId: String
-    let window: RexWindow
-
-    var body: some View {
-        Group {
-            if let zoomed = window.zoomedBlockId ?? window.tiledZoomedBlockId {
-                BlockView(server: server, sessionId: sessionId, blockId: zoomed, focused: true)
-            } else if let layout = window.tiledLayer?.layout {
-                LayoutNodeView(server: server, node: layout, sessionId: sessionId, focusedId: window.focusedBlockId)
-            } else {
-                ContentUnavailableView("Empty window", systemImage: "rectangle.dashed")
-            }
-        }
-    }
-}
-
-struct LayoutNodeView: View {
-    let server: ServerModel
-    let node: RexLayoutNode
-    let sessionId: String
-    let focusedId: String?
-
-    var body: some View {
-        switch node {
-        case .block(let id, _):
-            BlockView(server: server, sessionId: sessionId, blockId: id, focused: id == focusedId)
-        case .split(let split, _):
-            GeometryReader { geo in
-                let ratio = CGFloat(split.ratio ?? 0.5)
-                if split.isVertical {
-                    VStack(spacing: 0) {
-                        LayoutNodeView(server: server, node: split.before, sessionId: sessionId, focusedId: focusedId)
-                            .frame(height: geo.size.height * ratio)
-                        Divider()
-                        LayoutNodeView(server: server, node: split.after, sessionId: sessionId, focusedId: focusedId)
-                    }
-                } else {
-                    HStack(spacing: 0) {
-                        LayoutNodeView(server: server, node: split.before, sessionId: sessionId, focusedId: focusedId)
-                            .frame(width: geo.size.width * ratio)
-                        Divider()
-                        LayoutNodeView(server: server, node: split.after, sessionId: sessionId, focusedId: focusedId)
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct BlockView: View {
-    let server: ServerModel
-    let sessionId: String
-    let blockId: String
-    let focused: Bool
-
-    var body: some View {
-        let block = server.views[sessionId]?.windows.flatMap(\.allBlocks).first { $0.blockId == blockId }
-        if block?.isTerminal ?? true {
-            PaneView(pane: server.pane(sessionId: sessionId, blockId: blockId), isFocused: focused)
-                // A new connection means new panes: don't keep showing the old one.
-                .id("\(blockId)#\(server.connectionEpoch)")
-        } else {
-            ContentUnavailableView(block?.label ?? "Block", systemImage: "square.dashed",
-                                   description: Text("Swiftty doesn't show \(block?.flavor ?? "this kind of") block yet."))
-        }
-    }
-}
-
-#if DEBUG
-@MainActor enum DebugFlags { static var newSessionDone = false; static var closeDone = false }
-#endif
 
 extension Notification.Name {
     static let showWelcome = Notification.Name("SwifttyShowWelcome")

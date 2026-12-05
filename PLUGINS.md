@@ -15,7 +15,7 @@ There are two ways to write one:
 - **A Swift file** compiled into Swiftty, for plugins that need real logic, and for sharing with everyone
   through a pull request.
 
-Both can do the same three things, and both work on this Mac and on remote servers.
+Both can do the same three things, and both work on this Mac and on machines reached over ssh.
 
 ## The quick way: a JSON plugin
 
@@ -137,7 +137,7 @@ nonisolated static let builtins: [any SwifttyPlugin] = [
 ```
 
 That's all: it appears in Settings › Plugins with a switch, its pills join the row in list order, and its
-completions work on this Mac and on remote servers.
+completions work on this Mac and on machines reached over ssh.
 
 ### Completions
 

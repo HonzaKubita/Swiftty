@@ -124,7 +124,7 @@ final class PromptController: PromptTextViewDelegate {
         let text = view.string, caret = view.caret
         var shell = pane.shell
         if shell.cwd.isEmpty { shell.cwd = shell.home ?? (shell.isLocal ? NSHomeDirectory() : "~") }
-        let host = pane.host
+        let host = pane.host.files
         let engine = PluginRegistry.shared.engine
         let recent = history.recentCommandNames()
         completionTask?.cancel()
@@ -183,12 +183,10 @@ final class PromptController: PromptTextViewDelegate {
 #if DEBUG
 extension PromptController {
     /// SWIFTTY_DEBUG_COMPLETE="git switch ;;cd ~/": type each text into the prompt and log the
-    /// completion list to stderr. Nothing is run. SWIFTTY_AUTORUN_SESSION pins it to one session.
+    /// completion list to stderr. Nothing is run.
     func runDebugCompletionScript() {
         let env = ProcessInfo.processInfo.environment
         guard let script = env["SWIFTTY_DEBUG_COMPLETE"], let v = textView else { return }
-        if let label = env["SWIFTTY_AUTORUN_SESSION"],
-           pane.server?.sessions.first(where: { $0.sessionId == pane.sessionId })?.label != label { return }
         Task {
             try? await Task.sleep(for: .seconds(4))
             for text in script.components(separatedBy: ";;") where !text.isEmpty {
