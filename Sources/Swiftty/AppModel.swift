@@ -694,6 +694,8 @@ final class WindowState {
     }
     /// Set when the window has nothing left to show: it should close.
     private(set) var isEmpty = false
+    /// ⌘⇧T: the "new tab on which server?" picker is showing.
+    var pickingHost = false
 
     @ObservationIgnored weak var app: AppModel?
 

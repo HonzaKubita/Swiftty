@@ -22,8 +22,9 @@ enum ShellIntegration {
     private static let zshenv = resource("zsh/.zshenv")
     private static let bash = resource("bash/swiftty.bash")
 
-    /// The launcher script, with the integration files and the plugins' probes embedded.
-    static func launcher(probes: [ShellProbe]) -> String {
+    /// `sh` that writes the integration files and the plugins' probes on the machine it
+    /// runs on, leaving their folder in `$d`.
+    private static func installer(probes: [ShellProbe]) -> String {
         let report = Data(ShellReport.script(probes: probes).utf8).base64EncodedString()
         return """
         d="${XDG_CACHE_HOME:-$HOME/.cache}/swiftty/shell"
@@ -33,6 +34,13 @@ enum ShellIntegration {
         printf %s '\(zshenv)' | dec > "$d/zsh/.zshenv"
         printf %s '\(bash)' | dec > "$d/bash/swiftty.bash"
         printf %s '\(report)' | dec > "$d/report.sh"
+
+        """
+    }
+
+    /// The launcher script: installs the integration, then starts the user's shell with it.
+    static func launcher(probes: [ShellProbe]) -> String {
+        installer(probes: probes) + """
         s="$SHELL"
         if [ -z "$s" ]; then
           s=$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{print $2}')
@@ -51,6 +59,29 @@ enum ShellIntegration {
             exec "$s" -l ;;
         esac
         """
+    }
+
+    /// Writes the current integration files on this Mac, for shells Swiftty didn't start.
+    static func installLocally(probes: [ShellProbe]) async {
+        let script = installer(probes: probes)
+        await Task.detached(priority: .userInitiated) {
+            _ = Subprocess.run("/bin/sh", ["-c", script])
+        }.value
+    }
+
+    /// A line that loads the integration into a shell that is already running: one Rex
+    /// started itself, as it does for every shell it brings back after a restart.
+    /// Nil for shells Swiftty has no integration for.
+    static func adoptLine(shell: String) -> String? {
+        let dir = #"SWIFTTY_INTEGRATION_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/swiftty/shell""#
+        let file: String
+        switch shell {
+        case "zsh": file = "swiftty.zsh"
+        case "bash": file = "bash/swiftty.bash"
+        default: return nil
+        }
+        // The leading space keeps it out of the history where the shell is set up for that.
+        return #" \#(dir) SWIFTTY_ADOPT=1; [ -r "$SWIFTTY_INTEGRATION_DIR/\#(file)" ] && . "$SWIFTTY_INTEGRATION_DIR/\#(file)""#
     }
 
     /// Options for `com.superlogical.terminal.shell`.

@@ -10,8 +10,10 @@ import Foundation
 // they know about the shell comes from `ShellSnapshot`, so the same plugin
 // works for shells on this Mac and on remote servers.
 //
-// To add one: create a file in Plugins/Builtin, conform to `SwifttyPlugin`,
-// and add it to `PluginRegistry.all`. GitPlugin.swift is a good one to copy.
+// Users can also add plugins without rebuilding, as JSON files (see UserPlugin.swift).
+//
+// To add a built-in one: create a file in Plugins/Builtin, conform to `SwifttyPlugin`,
+// and add it to `PluginRegistry.builtins`. GitPlugin.swift is a good one to copy.
 
 protocol SwifttyPlugin: Sendable {
     /// Stable identifier, also the prefix of its probe keys ("git" → "git.branch").
@@ -220,6 +222,10 @@ struct CommandSpec: Sendable {
         var argument: ArgumentSource?
 
         init(_ names: String..., summary: String? = nil, argument: ArgumentSource? = nil) {
+            self.init(names: names, summary: summary, argument: argument)
+        }
+
+        init(names: [String], summary: String? = nil, argument: ArgumentSource? = nil) {
             self.names = names
             self.summary = summary
             self.argument = argument

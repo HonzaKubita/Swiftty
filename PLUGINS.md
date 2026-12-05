@@ -8,12 +8,92 @@ A plugin teaches Swiftty about one tool. It can contribute three things, all opt
 | **Probes** | Small shell snippets that report state before every prompt | (invisible: they feed the other two) |
 | **Status pills** | Labels built from that state | The row above the prompt (folder, git branch, …) |
 
-Plugins are compiled into the app. Each one is a single Swift file in
+There are two ways to write one:
+
+- **A JSON file** you drop into a folder. No Xcode, no rebuilding, works in the app you already have.
+  Start here.
+- **A Swift file** compiled into Swiftty, for plugins that need real logic, and for sharing with everyone
+  through a pull request.
+
+Both can do the same three things, and both work on this Mac and on remote servers.
+
+## The quick way: a JSON plugin
+
+1. Open **Settings › Plugins** and click **Open Plugins Folder**
+   (`~/Library/Application Support/Swiftty/Plugins`).
+2. Put a `.json` file there. **Add Example** writes `npm.json`, a small working plugin to start from.
+3. Click **Reload**. Completions work at once; pills appear in tabs you open from then on.
+
+If a file has a mistake, Settings shows it with what's wrong and where.
+
+```json
+{
+  "id": "npm",
+  "name": "npm",
+  "summary": "Shows when a folder is an npm project and completes its scripts.",
+  "symbol": "shippingbox",
+
+  "probes": {
+    "name": "[ -f package.json ] && sed -n 's/^ *\"name\": *\"\\([^\"]*\\)\".*/\\1/p' package.json | head -n 1",
+    "scripts": "[ -f package.json ] && sed -n '/\"scripts\"/,/}/{/\"scripts\"/!s/^ *\"\\([^\"]*\\)\":.*/\\1/p;}' package.json"
+  },
+
+  "pills": [
+    { "symbol": "shippingbox", "text": "{name}", "tint": "red", "help": "npm package {name}" }
+  ],
+
+  "commands": [
+    {
+      "name": "npm",
+      "summary": "Node package manager",
+      "subcommands": [
+        { "name": "run", "summary": "Run a script", "arguments": [ { "probe": "scripts" } ] },
+        { "name": "install", "aliases": ["i"], "summary": "Install dependencies",
+          "options": [ { "names": ["-D", "--save-dev"], "summary": "As a dev dependency" } ],
+          "arguments": [] }
+      ]
+    }
+  ]
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `id` | Required. Lowercase letters, digits, `-`, `_`. Must not be a built-in's id (`core`, `git`, `conda`). |
+| `name`, `summary`, `symbol` | How it appears in Settings. `symbol` is an [SF Symbol](https://developer.apple.com/sf-symbols/) name. |
+| `probes` | Name → shell snippet, run before every prompt. See [Probes](#probes) for the rules. |
+| `pills` | Each has `text`, and optionally `symbol`, `tint`, `help`, `when`. |
+| `commands` | Each has `name`, and optionally `summary`, `aliases`, `subcommands`, `options`, `arguments`. |
+
+**Pills.** `{name}` in `text` or `help` becomes the first line that probe printed, and a pill is hidden while
+any probe it mentions printed nothing. For a fixed label, name the probe that decides in `when`:
+`{ "text": "npm", "when": "scripts" }`. Tints: `secondary` (default), `accent`, `red`, `orange`, `yellow`,
+`green`, `blue`, `purple`.
+
+**Arguments.** `arguments` lists where a command's values come from; an option's `argument` is a single one:
+
+| Source | Completes |
+|---|---|
+| `"files"`, `"directories"` | Paths |
+| `{ "values": ["dev", "prod"] }` | A fixed list |
+| `{ "probe": "scripts" }` | One word per line the probe printed |
+
+Leave `arguments` out and the command completes files, as a shell would; `[]` means it takes none. Add
+`"symbol": "play"` to a source to choose the icon of its rows.
+
+Probe names are local to your file (`scripts` is reported as `npm.scripts`). To read another plugin's probe,
+write its full key, such as `git.head`.
+
+A JSON plugin can't replace a command a built-in plugin already completes (`git`, `conda`, `cd`, …).
+
+## The full way: a Swift plugin
+
+Built-in plugins are compiled into the app. Each one is a single Swift file in
 [`Sources/Swiftty/Plugins/Builtin`](Sources/Swiftty/Plugins/Builtin), and a pull request is how one gets added.
 [`GitPlugin.swift`](Sources/Swiftty/Plugins/Builtin/GitPlugin.swift) and
 [`CondaPlugin.swift`](Sources/Swiftty/Plugins/Builtin/CondaPlugin.swift) are good ones to copy.
 
-## A complete example
+### A complete example
 
 ```swift
 // Sources/Swiftty/Plugins/Builtin/NodePlugin.swift
@@ -50,7 +130,7 @@ struct NodePlugin: SwifttyPlugin {
 Then add it to the list in [`PluginRegistry.swift`](Sources/Swiftty/Plugins/PluginRegistry.swift):
 
 ```swift
-nonisolated static let all: [any SwifttyPlugin] = [
+nonisolated static let builtins: [any SwifttyPlugin] = [
     CorePlugin(), GitPlugin(), CondaPlugin(),
     NodePlugin(),
 ]
@@ -59,7 +139,7 @@ nonisolated static let all: [any SwifttyPlugin] = [
 That's all: it appears in Settings › Plugins with a switch, its pills join the row in list order, and its
 completions work on this Mac and on remote servers.
 
-## Completions
+### Completions
 
 A `CommandSpec` describes one command. The engine walks the words already typed down the spec's
 `subcommands`, then offers what fits at the caret:
@@ -117,7 +197,7 @@ shell.abbreviated(path)    // "/Users/me/x" → "~/x"
 Probes are the only way a plugin learns about the shell, which is why plugins work unchanged over ssh: the
 output travels in the terminal stream itself (see [`ShellReport.swift`](Sources/Swiftty/Plugins/ShellReport.swift)).
 
-## Status pills
+### Status pills
 
 `pills(for:)` is a pure function from a `ShellSnapshot` to the pills to show. Return `[]` when your tool isn't
 in play; a pill that is always there is noise.

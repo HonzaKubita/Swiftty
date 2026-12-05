@@ -35,6 +35,7 @@ struct SessionWindowView: View {
         }
         .navigationTitle(title)
         .toolbar(removing: .title)
+        .hostPicker(state)
         .sheet(isPresented: $addingServer) { AddServerSheet() }
         .sheet(isPresented: $showingWelcome) {
             OnboardingView { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { addingServer = true } }

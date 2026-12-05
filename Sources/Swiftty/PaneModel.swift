@@ -95,6 +95,8 @@ final class PaneModel {
     /// True once the shell has reported its own state; until then Swiftty probes for it.
     @ObservationIgnored private var shellReports = false
     @ObservationIgnored private var probeTask: Task<Void, Never>?
+    /// Loading the integration into a shell Swiftty didn't start is tried once.
+    @ObservationIgnored private var adoptTask: Task<Void, Never>?
 
     /// Horizontal space around output: list padding + card padding.
     static let outputInset: CGFloat = 26
@@ -127,6 +129,7 @@ final class PaneModel {
 
     func stop() {
         streamTask?.cancel()
+        adoptTask?.cancel()
         stream?.close()
     }
 
@@ -224,6 +227,7 @@ final class PaneModel {
         configureTerminalView()
         updateCwd()
         probeIfSilent()
+        adoptIfPlain()
         updateFocus()
         #if DEBUG
         // Restored panes don't take the autorun when only new sessions should.
@@ -295,6 +299,37 @@ final class PaneModel {
             guard !Task.isCancelled, let self, !self.shellReports, self.cwd == directory else { return }
             self.apply(report: values)
         }
+    }
+
+    /// A shell without the integration, idle at its own prompt: Rex starts those itself
+    /// when it brings sessions back after a restart. Load the integration into it, so the
+    /// pane gets the native prompt like any other.
+    private func adoptIfPlain() {
+        guard shellState == .unknown, adoptTask == nil else { return }
+        adoptTask = Task { [weak self] in
+            // A shell Swiftty just started is still reading its startup files: give it time.
+            try? await Task.sleep(for: .milliseconds(1200))
+            await self?.adopt()
+        }
+    }
+
+    private func adopt() async {
+        guard shellState == .unknown, !isAlternateScreen, status == .live, let control, let server else { return }
+        let sid = sessionId, bid = blockId
+        // Only a login shell waiting at its line editor: nothing running in it, and not
+        // one still starting up (that one reads typed input in the terminal's line mode).
+        guard let process = try? await control.terminalProcess(sessionId: sid, blockId: bid),
+              let foreground = process.foreground,
+              let line = ShellIntegration.adoptLine(shell: foreground.name),
+              (process.ancestors ?? []).allSatisfy({ $0.name == "login" }),
+              foreground.pid == process.child?.pid || process.ancestors?.isEmpty == false,
+              let mode = try? await control.inputMode(sessionId: sid, blockId: bid),
+              !mode.echo, !mode.canonical
+        else { return }
+        if server.isLocal { await ShellIntegration.installLocally(probes: PluginRegistry.shared.probes) }
+        guard shellState == .unknown, !isAlternateScreen, status == .live else { return }
+        NSLog("Swiftty: loading shell integration into \(foreground.name) in \(bid)")
+        try? await control.write(sessionId: sid, blockId: bid, line + "\r")
     }
 
     // MARK: Terminal view

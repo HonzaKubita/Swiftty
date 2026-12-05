@@ -4,12 +4,14 @@ import SwiftUI
 
 /// Swiftty → Settings… (⌘,).
 struct SettingsView: View {
+    @State private var tab = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SETTINGS"] ?? "general"
+
     var body: some View {
-        TabView {
-            Tab("General", systemImage: "gearshape") { GeneralSettings() }
-            Tab("Quick Terminal", systemImage: "rectangle.inset.filled.on.rectangle") { QuickTerminalSettings() }
-            Tab("Plugins", systemImage: "puzzlepiece.extension") { PluginsSettings() }
-            Tab("Servers", systemImage: "server.rack") { ServersSettings() }
+        TabView(selection: $tab) {
+            Tab("General", systemImage: "gearshape", value: "general") { GeneralSettings() }
+            Tab("Quick Terminal", systemImage: "rectangle.inset.filled.on.rectangle", value: "quick") { QuickTerminalSettings() }
+            Tab("Plugins", systemImage: "puzzlepiece.extension", value: "plugins") { PluginsSettings() }
+            Tab("Servers", systemImage: "server.rack", value: "servers") { ServersSettings() }
         }
         .frame(width: 520)
         .scenePadding()
@@ -109,33 +111,80 @@ struct HotkeyRecorder: View {
     }
 }
 
-/// Which plugins contribute completions and status pills.
+/// Which plugins contribute completions and status pills, and the user's own.
 struct PluginsSettings: View {
     @State private var registry = PluginRegistry.shared
 
     var body: some View {
         Form {
+            Section("Built In") {
+                ForEach(PluginRegistry.builtins, id: \.id) { row($0) }
+            }
             Section {
-                ForEach(PluginRegistry.all, id: \.id) { plugin in
-                    Toggle(isOn: Binding(get: { registry.isEnabled(plugin) }, set: { registry.setEnabled(plugin, $0) })) {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(plugin.name)
-                                Text(plugin.summary).font(.caption).foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: plugin.symbol)
+                ForEach(registry.user, id: \.id) { row($0) }
+                ForEach(registry.problems.sorted(by: { $0.key < $1.key }), id: \.key) { file, problem in
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(file)
+                            Text(problem).font(.caption).foregroundStyle(.secondary)
                         }
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
-                    .disabled(plugin.id == CorePlugin.id)
                 }
+                if registry.user.isEmpty && registry.problems.isEmpty {
+                    Text("Put a plugin's .json file in the Plugins folder to add it.")
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Yours")
             } footer: {
-                Text("Plugins add completions and the status pills above the prompt. Pills that read the shell's state (git branch, conda environment) follow a change in new tabs.")
+                HStack {
+                    Button("Open Plugins Folder") { openFolder() }
+                    Button("Reload") { registry.reload() }
+                    Spacer()
+                    Button("Add Example") { addExample() }
+                        .help("Writes npm.json, a small working plugin to start from")
+                }
+            }
+            Section {
+            } footer: {
+                Text("A plugin's status pills show up in tabs opened after it's added or changed.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(height: 340)
+        .frame(height: 420)
+        .onAppear { registry.reload() }
+    }
+
+    private func row(_ plugin: any SwifttyPlugin) -> some View {
+        Toggle(isOn: Binding(get: { registry.isEnabled(plugin) }, set: { registry.setEnabled(plugin, $0) })) {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(plugin.name)
+                    Text(plugin.summary).font(.caption).foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: plugin.symbol)
+            }
+        }
+        .disabled(plugin.id == CorePlugin.id)
+    }
+
+    private func openFolder() {
+        try? FileManager.default.createDirectory(at: UserPlugin.folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(UserPlugin.folder)
+    }
+
+    private func addExample() {
+        try? FileManager.default.createDirectory(at: UserPlugin.folder, withIntermediateDirectories: true)
+        let file = UserPlugin.folder.appendingPathComponent("npm.json")
+        if !FileManager.default.fileExists(atPath: file.path) {
+            try? Data(UserPlugin.example.utf8).write(to: file)
+        }
+        registry.reload()
+        NSWorkspace.shared.activateFileViewerSelecting([file])
     }
 }
 

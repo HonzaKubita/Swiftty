@@ -92,7 +92,10 @@ final class QuickTerminalController {
         guard let screen else { return }
         hideGeneration += 1   // a fade-out still in flight must not hide the panel again
         previousApp = NSApp.isActive ? nil : NSWorkspace.shared.frontmostApplication
-        panel.setFrame(screen.frame, display: true)
+        // The whole display, below the menu bar.
+        var frame = screen.frame
+        frame.size.height = screen.visibleFrame.maxY - frame.minY
+        panel.setFrame(frame, display: true)
         panel.alphaValue = 0
         NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
@@ -208,6 +211,7 @@ struct QuickTerminalView: View {
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
+        .hostPicker(state)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onChange(of: state.tabs) { state.validate() }
     }

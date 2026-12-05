@@ -277,6 +277,15 @@ extension RexControl {
         ]).decode(RexDirListing.self)
     }
 
+    /// The process in the terminal's foreground, and how the terminal reads typed input.
+    public func terminalProcess(sessionId: String, blockId: String) async throws -> RexTerminalProcess {
+        try await blockMethod(sessionId: sessionId, blockId: blockId, "process").decode(RexTerminalProcess.self)
+    }
+
+    public func inputMode(sessionId: String, blockId: String) async throws -> RexInputMode {
+        try await blockMethod(sessionId: sessionId, blockId: blockId, "input_mode").decode(RexInputMode.self)
+    }
+
     public func closeWindow(sessionId: String, windowId: String) async throws {
         try await call("session.close_window", ["session_id": .string(sessionId), "window_id": .string(windowId)])
     }
@@ -323,6 +332,22 @@ public struct RexHost: Sendable, Codable, Hashable, Identifiable {
         self.icon = icon
         self.hostId = hostId
     }
+}
+
+public struct RexTerminalProcess: Sendable, Decodable {
+    public struct Process: Sendable, Decodable {
+        public var pid: Int
+        public var name: String
+    }
+    public var child: Process?
+    public var foreground: Process?
+    /// The processes between `foreground` and `child`, nearest first.
+    public var ancestors: [Process]?
+}
+
+public struct RexInputMode: Sendable, Decodable {
+    public var echo: Bool
+    public var canonical: Bool
 }
 
 public struct RexDirListing: Sendable, Decodable {

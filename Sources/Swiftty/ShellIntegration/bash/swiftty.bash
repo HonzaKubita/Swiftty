@@ -4,17 +4,24 @@
 # then hides the prompt and reports each command with OSC 133 and the
 # directory with OSC 7, so Swiftty can draw its native prompt and blocks.
 
-# Login-shell startup files first, as a login shell would read them.
-[ -r /etc/profile ] && . /etc/profile
-if [ -r "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile"
-elif [ -r "$HOME/.bash_login" ]; then . "$HOME/.bash_login"
-elif [ -r "$HOME/.profile" ]; then . "$HOME/.profile"
+[ -n "$_SWIFTTY_LOADED" ] && return
+_SWIFTTY_LOADED=1
+
+# SWIFTTY_ADOPT: loaded into a shell that already ran its startup files.
+if [ -z "$SWIFTTY_ADOPT" ]; then
+  # Login-shell startup files first, as a login shell would read them.
+  [ -r /etc/profile ] && . /etc/profile
+  if [ -r "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile"
+  elif [ -r "$HOME/.bash_login" ]; then . "$HOME/.bash_login"
+  elif [ -r "$HOME/.profile" ]; then . "$HOME/.profile"
+  fi
+  # Most .bash_profile files load .bashrc; load it if this one didn't.
+  if [ -z "$_SWIFTTY_BASHRC_DONE" ] && [ -r "$HOME/.bashrc" ] && ! grep -q bashrc "$HOME/.bash_profile" 2>/dev/null; then
+    _SWIFTTY_BASHRC_DONE=1
+    . "$HOME/.bashrc"
+  fi
 fi
-# Most .bash_profile files load .bashrc; load it if this one didn't.
-if [ -z "$_SWIFTTY_BASHRC_DONE" ] && [ -r "$HOME/.bashrc" ] && ! grep -q bashrc "$HOME/.bash_profile" 2>/dev/null; then
-  _SWIFTTY_BASHRC_DONE=1
-  . "$HOME/.bashrc"
-fi
+unset SWIFTTY_ADOPT
 
 export SWIFTTY=1
 export TERM_PROGRAM=Swiftty

@@ -7,10 +7,13 @@
 
 [[ -n "$_SWIFTTY_LOADED" ]] && return
 typeset -g _SWIFTTY_LOADED=1
+unset SWIFTTY_ADOPT
 export SWIFTTY=1
 export TERM_PROGRAM=Swiftty
 
 typeset -g _swiftty_running=0
+# Output that doesn't end in a newline gets no "%" marker: blocks show it as it is.
+PROMPT_EOL_MARK=''
 
 # _swiftty_report: prints the state Swiftty's plugins ask for (git branch, …).
 [[ -r "$SWIFTTY_INTEGRATION_DIR/report.sh" ]] && source "$SWIFTTY_INTEGRATION_DIR/report.sh"

@@ -26,7 +26,7 @@ private func shell(_ values: [String: String] = [:]) -> ShellSnapshot {
 }
 
 private func complete(_ text: String, _ values: [String: String] = [:]) async -> [Completion] {
-    let engine = CompletionEngine(specs: PluginRegistry.all.flatMap(\.commands))
+    let engine = CompletionEngine(specs: PluginRegistry.builtins.flatMap(\.commands))
     return await engine.completions(text: text, caret: (text as NSString).length, shell: shell(values), host: host).items
 }
 
@@ -167,7 +167,7 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
 
     @Test func probeKeysAreUniqueAndNamespaced() {
         var seen = Set<String>()
-        for plugin in PluginRegistry.all {
+        for plugin in PluginRegistry.builtins {
             for probe in plugin.probes {
                 #expect(probe.key.hasPrefix(plugin.id + "."))
                 #expect(seen.insert(probe.key).inserted)
@@ -219,7 +219,7 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = Subprocess.run("/bin/sh", ["-c", "git init -q -b trunk && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x && git branch other"], cwd: dir.path)
-        let probes = PluginRegistry.all.flatMap(\.probes)
+        let probes = PluginRegistry.builtins.flatMap(\.probes)
         var values = await ShellReport.runLocally(probes: probes, cwd: dir.path)
         #expect(values["git.head"] == "trunk")
         #expect(values["git.refs"] == "refs/heads/other\nrefs/heads/trunk")
@@ -239,5 +239,59 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
         #expect(CommandHistory.parse(zsh) == ["git status", "echo a\nb", "ls"])
         let bash = Data("#1700000000\ngit status\n#1700000001\nls\n".utf8)
         #expect(CommandHistory.parse(bash) == ["git status", "ls"])
+    }
+}
+
+@Suite struct UserPluginTests {
+    @Test func exampleLoadsAndWorks() async throws {
+        let plugin = try UserPlugin(json: Data(UserPlugin.example.utf8))
+        #expect(plugin.id == "npm")
+        #expect(plugin.probes.map(\.key) == ["npm.name", "npm.scripts"])
+
+        // Its probes really work, in a folder with a package.json.
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swiftty-npm-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data(#"{\#n  "name": "my-app",\#n  "scripts": {\#n    "build": "tsc",\#n    "test": "jest"\#n  }\#n}\#n"#.utf8)
+            .write(to: dir.appendingPathComponent("package.json"))
+        let values = await ShellReport.runLocally(probes: plugin.probes, cwd: dir.path)
+        #expect(values["npm.name"] == "my-app")
+        #expect(values["npm.scripts"] == "build\ntest")
+
+        let shell = ShellSnapshot(cwd: dir.path, home: nil, isLocal: true, lastExitCode: nil, values: values)
+        #expect(plugin.pills(for: shell).map(\.text) == ["my-app"])
+        #expect(plugin.pills(for: ShellSnapshot()).isEmpty)
+
+        let engine = CompletionEngine(specs: plugin.commands)
+        func complete(_ text: String) async -> [String] {
+            await engine.completions(text: text, caret: (text as NSString).length, shell: shell, host: .local).items.map(\.display)
+        }
+        #expect(await complete("npm run ") == ["build", "test"])
+        #expect(await complete("npm i") == ["install", "init"])
+        #expect(await complete("npm install -") == ["-D", "--save-dev"])
+    }
+
+    @Test func mistakesAreExplained() {
+        func problem(_ json: String) -> String {
+            do { _ = try UserPlugin(json: Data(json.utf8)); return "" } catch { return String(describing: error) }
+        }
+        #expect(problem(#"{"name": "x"}"#).contains("missing \"id\""))
+        #expect(problem(#"{"id": "Bad Id"}"#).contains("lowercase"))
+        #expect(problem(#"{"id": "x", "commands": [{"name": "x", "arguments": ["nope"]}]}"#).contains("unknown argument source"))
+        #expect(problem("{").contains("not valid JSON"))
+    }
+
+    @Test func folderLoadingSkipsBrokenAndDuplicateFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swiftty-plugins-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data(#"{"id": "one", "pills": [{"text": "hi"}]}"#.utf8).write(to: dir.appendingPathComponent("a.json"))
+        try Data(#"{"id": "git"}"#.utf8).write(to: dir.appendingPathComponent("b.json"))
+        try Data("nope".utf8).write(to: dir.appendingPathComponent("c.json"))
+        try Data("ignored".utf8).write(to: dir.appendingPathComponent("notes.txt"))
+        let loaded = UserPlugin.loadAll(from: dir, reserved: ["git"])
+        #expect(loaded.plugins.map(\.id) == ["one"])
+        #expect(Set(loaded.problems.keys) == ["b.json", "c.json"])
+        #expect(loaded.plugins[0].pills(for: ShellSnapshot()).map(\.text) == ["hi"])
     }
 }

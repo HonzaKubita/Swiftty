@@ -87,8 +87,9 @@ Completions and the status pills above the prompt come from plugins: **Git** (cu
 remote completion), **Conda** (active environment, environment names for `conda`, `mamba` and `micromamba`),
 and the basics. Switch them on and off in Settings › Plugins.
 
-Want completions or a pill for your favourite tool? A plugin is one small Swift file:
-see [PLUGINS.md](PLUGINS.md).
+Want completions or a pill for your favourite tool? Write your own as a small JSON file and drop it into
+Swiftty's Plugins folder (Settings › Plugins › Open Plugins Folder) — no rebuilding.
+[PLUGINS.md](PLUGINS.md) explains how.
 
 ## License
 

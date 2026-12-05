@@ -47,6 +47,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // ⌘W closes the current tab (and its shell). With no tabs left, it closes the window.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                .subtracting([.numericPad, .function, .capsLock])
+            // The Quick Terminal is a panel outside SwiftUI's scenes, so the menu's tab
+            // commands don't see it: handle their shortcuts for it here.
+            // ⌘⇧T: pick the server for a new tab, in whichever window has the keyboard.
+            if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "t",
+               let window = NSApp.keyWindow, !window.isSheet, window.attachedSheet == nil,
+               MainActor.assumeIsolated({ () -> Bool in
+                   guard let state = window is QuickPanel ? self?.quick?.state : self?.model?.state(for: window) else { return false }
+                   state.pickingHost.toggle()
+                   return true
+               }) {
+                return nil
+            }
+            if NSApp.keyWindow is QuickPanel, flags.contains(.command),
+               MainActor.assumeIsolated({ self?.quickTabShortcut(event, flags: flags) ?? false }) {
+                return nil
+            }
             guard flags == .command, event.charactersIgnoringModifiers == "w",
                   let window = NSApp.keyWindow, !window.isSheet, window.attachedSheet == nil
             else { return event }
@@ -58,6 +75,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return handled ? nil : event
         }
+    }
+
+    /// ⌘T, ⌘⇧[ / ⌘⇧], ⌘1…9 in the Quick Terminal.
+    @MainActor
+    private func quickTabShortcut(_ event: NSEvent, flags: NSEvent.ModifierFlags) -> Bool {
+        guard let state = quick?.state, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        switch (flags, key) {
+        case (.command, "t"):
+            state.newTab()
+        case ([.command, .shift], "]"), ([.command, .shift], "}"):
+            state.selectTab(offset: 1)
+        case ([.command, .shift], "["), ([.command, .shift], "{"):
+            state.selectTab(offset: -1)
+        case (.command, let digit) where digit.count == 1 && ("1"..."9").contains(digit):
+            state.selectTab(index: Int(digit)! - 1)
+        default:
+            return false
+        }
+        return true
     }
 
     /// Called once the SwiftUI app has its model.
@@ -74,6 +110,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(4))
                 self.quick?.toggle()
+                // SWIFTTY_DEBUG_QUICK=keys: press ⌘T then ⌘W in it, logging the tab count.
+                guard ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_QUICK"] == "keys" else { return }
+                @MainActor func log(_ step: String) {
+                    FileHandle.standardError.write(Data("QUICK \(step): tabs=\(self.quick?.state?.tabs.count ?? -1)\n".utf8))
+                }
+                @MainActor func press(_ key: String, code: UInt16) {
+                    guard let window = NSApp.keyWindow, let e = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, characters: key,
+                        charactersIgnoringModifiers: key, isARepeat: false, keyCode: code) else { return }
+                    NSApp.postEvent(e, atStart: false)
+                }
+                try? await Task.sleep(for: .seconds(3)); log("shown")
+                press("t", code: 0x11)
+                try? await Task.sleep(for: .seconds(3)); log("after cmd-T")
+                press("w", code: 0x0D)
+                try? await Task.sleep(for: .seconds(3)); log("after cmd-W")
+            }
+        }
+        // SWIFTTY_DEBUG_SETTINGS=plugins: open Settings on that tab.
+        if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SETTINGS"] != nil {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                NSApp.activate()
+                // ⌘, through the menu, as a user would.
+                if let e = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: NSApp.keyWindow?.windowNumber ?? 0, context: nil, characters: ",",
+                    charactersIgnoringModifiers: ",", isARepeat: false, keyCode: 0x2B) {
+                    NSApp.postEvent(e, atStart: false)
+                }
+            }
+        }
+        // SWIFTTY_DEBUG_HOST_PICKER: press ⌘⇧T in the front window; "=open" then presses
+        // Return and ⌘W, logging the tab count.
+        if let mode = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_HOST_PICKER"] {
+            Task { @MainActor in
+                @MainActor func press(_ key: String, code: UInt16, flags: NSEvent.ModifierFlags) {
+                    guard let e = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: NSApp.keyWindow?.windowNumber ?? 0, context: nil, characters: key,
+                        charactersIgnoringModifiers: key, isARepeat: false, keyCode: code) else { return }
+                    NSApp.postEvent(e, atStart: false)
+                }
+                @MainActor func log(_ step: String) {
+                    let state = NSApp.keyWindow.flatMap { model.state(for: $0) }
+                    FileHandle.standardError.write(Data("PICKER \(step): tabs=\(state?.tabs.count ?? -1) picking=\(state?.pickingHost ?? false)\n".utf8))
+                }
+                try? await Task.sleep(for: .seconds(4))
+                NSApp.activate()
+                press("t", code: 0x11, flags: [.command, .shift])
+                guard mode == "open" else { return }
+                try? await Task.sleep(for: .seconds(2)); log("shown")
+                press("\r", code: 0x24, flags: [])
+                try? await Task.sleep(for: .seconds(3)); log("after return")
+                press("w", code: 0x0D, flags: .command)
+                try? await Task.sleep(for: .seconds(3)); log("after cmd-W")
             }
         }
         if let labels = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_CLOSE_SESSIONS"] {
@@ -134,6 +227,9 @@ struct SwifttyCommands: Commands {
             .keyboardShortcut("n")
             Button("New Tab") { state?.newTab() }
                 .keyboardShortcut("t")
+                .disabled(state == nil)
+            Button("New Tab on…") { state?.pickingHost = true }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
                 .disabled(state == nil)
             Divider()
             Button("Show Quick Terminal") {

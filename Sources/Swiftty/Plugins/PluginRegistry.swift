@@ -1,12 +1,12 @@
 import Foundation
 import Observation
 
-/// The plugins built into Swiftty, and which of them are switched on.
+/// Swiftty's plugins — the built-in ones and the user's own — and which are switched on.
 @MainActor
 @Observable
 final class PluginRegistry {
-    /// Every plugin, in the order their pills appear. Add yours here.
-    nonisolated static let all: [any SwifttyPlugin] = [
+    /// The plugins compiled into Swiftty, in the order their pills appear. Add yours here.
+    nonisolated static let builtins: [any SwifttyPlugin] = [
         CorePlugin(),
         GitPlugin(),
         CondaPlugin(),
@@ -15,22 +15,36 @@ final class PluginRegistry {
     static let shared = PluginRegistry()
     private static let defaultsKey = "disabledPlugins"
 
+    /// JSON plugins from the user's Plugins folder.
+    private(set) var user: [UserPlugin] = []
+    /// File name → why it didn't load.
+    private(set) var problems: [String: String] = [:]
     private(set) var disabled: Set<String> {
-        didSet {
-            UserDefaults.standard.set(disabled.sorted(), forKey: Self.defaultsKey)
-            engine = CompletionEngine(specs: enabled.flatMap(\.commands))
-        }
+        didSet { UserDefaults.standard.set(disabled.sorted(), forKey: Self.defaultsKey) }
     }
     /// Completion for the enabled plugins' commands.
-    private(set) var engine: CompletionEngine
+    private(set) var engine = CompletionEngine(specs: [])
 
     private init() {
-        let off = Set(UserDefaults.standard.stringArray(forKey: Self.defaultsKey) ?? [])
-        disabled = off
-        engine = CompletionEngine(specs: Self.all.filter { !off.contains($0.id) }.flatMap(\.commands))
+        disabled = Set(UserDefaults.standard.stringArray(forKey: Self.defaultsKey) ?? [])
+        reload()
     }
 
-    var enabled: [any SwifttyPlugin] { Self.all.filter { isEnabled($0) } }
+    /// Read the Plugins folder again.
+    func reload() {
+        let loaded = UserPlugin.loadAll(reserved: Set(Self.builtins.map(\.id)))
+        user = loaded.plugins
+        problems = loaded.problems
+        rebuild()
+    }
+
+    private func rebuild() {
+        // Built-ins first, so a user plugin can't take over "git" or "cd".
+        engine = CompletionEngine(specs: enabled.flatMap(\.commands))
+    }
+
+    var all: [any SwifttyPlugin] { Self.builtins + user }
+    var enabled: [any SwifttyPlugin] { all.filter { isEnabled($0) } }
 
     func isEnabled(_ plugin: any SwifttyPlugin) -> Bool {
         plugin.id == CorePlugin.id || !disabled.contains(plugin.id)
@@ -39,6 +53,7 @@ final class PluginRegistry {
     func setEnabled(_ plugin: any SwifttyPlugin, _ on: Bool) {
         guard plugin.id != CorePlugin.id else { return }
         if on { disabled.remove(plugin.id) } else { disabled.insert(plugin.id) }
+        rebuild()
     }
 
     /// What new shells report before each prompt.

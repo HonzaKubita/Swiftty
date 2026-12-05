@@ -4,8 +4,23 @@ import TerminalKit
 
 /// A finished command's output: a read-only native text view, so selection,
 /// copy, drag, Look Up, services and the find bar all work as in any Mac app.
-struct OutputText: NSViewRepresentable {
+///
+/// The view's height depends on how the text wraps at the width it actually
+/// gets, so the text view measures itself whenever its width changes and
+/// reports the height back; the card then grows to contain it.
+struct OutputText: View {
     let text: StyledText
+    @State private var height: CGFloat?
+
+    var body: some View {
+        OutputTextBody(text: text, height: $height)
+            .frame(height: height)
+    }
+}
+
+private struct OutputTextBody: NSViewRepresentable {
+    let text: StyledText
+    @Binding var height: CGFloat?
     @Environment(\.colorScheme) private var colorScheme
 
     func makeNSView(context: Context) -> OutputTextView {
@@ -26,31 +41,58 @@ struct OutputText: NSViewRepresentable {
     }
 
     func updateNSView(_ v: OutputTextView, context: Context) {
+        v.onHeight = { h in if height != h { height = h } }
         let dark = colorScheme == .dark
         if v.shown != text || v.shownDark != dark {
             v.shown = text
             v.shownDark = dark
             v.textStorage?.setAttributedString(OutputStyler.attributed(text, dark: dark))
-            v.invalidateIntrinsicContentSize()
+            v.reportHeight()
         }
     }
 
+    /// A first estimate, before the view has its real width.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView v: OutputTextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? 600
-        guard let lm = v.layoutManager, let tc = v.textContainer else { return nil }
-        if tc.size.width != width { tc.size = NSSize(width: width, height: .greatestFiniteMagnitude) }
-        lm.ensureLayout(for: tc)
-        let h = lm.usedRect(for: tc).height
-        return CGSize(width: width, height: ceil(h))
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return CGSize(width: width, height: v.height(forWidth: width))
     }
 }
 
 final class OutputTextView: NSTextView {
     var shown: StyledText?
     var shownDark = false
+    /// Called with the height the text needs at the view's current width.
+    var onHeight: ((CGFloat) -> Void)?
+    private var reported: (width: CGFloat, height: CGFloat)?
 
     // Let the enclosing scroll view scroll; don't grab focus rings.
     override var focusRingType: NSFocusRingType { get { .none } set {} }
+
+    /// The height of the text wrapped to `width`, without disturbing the current layout.
+    func height(forWidth width: CGFloat) -> CGFloat {
+        guard let storage = textStorage, storage.length > 0 else { return 0 }
+        let rect = storage.boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                                        options: [.usesLineFragmentOrigin, .usesFontLeading])
+        return ceil(rect.height)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if reported?.width != newSize.width { reportHeight() }
+    }
+
+    func reportHeight() {
+        let width = bounds.width
+        guard width > 0, let lm = layoutManager, let tc = textContainer else { return }
+        lm.ensureLayout(for: tc)
+        let needed = ceil(lm.usedRect(for: tc).height)
+        reported = (width, needed)
+        // Not during layout: SwiftUI state changes there are dropped.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.reported?.height == needed else { return }
+            self.onHeight?(needed)
+        }
+    }
 }
 
 /// Turns styled terminal output into an attributed string for the current appearance.
