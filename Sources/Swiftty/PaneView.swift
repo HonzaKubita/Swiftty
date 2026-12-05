@@ -17,21 +17,24 @@ struct PaneView: View {
     @State private var controller: PromptController?
     @State private var barHeight: CGFloat = 70
     @State private var size: CGSize = .zero
+    @State private var gutter = ScrollerGutter()
 
     var body: some View {
         ZStack(alignment: .bottom) {
             switch pane.displayMode {
             case .blocks:
-                BlockList(pane: pane, bottomInset: barHeight + BlockList.spacing)
+                BlockList(pane: pane, bottomInset: barHeight + BlockList.spacing, gutter: gutter)
             case .terminal:
                 TerminalHost(pane: pane)
             }
 
             if pane.status != .live && pane.status != .starting {
                 ConnectionBar(pane: pane)
+                    .modifier(ScrollerGutterPadding(gutter: gutter, applies: pane.displayMode == .blocks))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
             } else if pane.usesNativePrompt, let controller {
                 PromptBar(pane: pane, controller: controller)
+                    .modifier(ScrollerGutterPadding(gutter: gutter, applies: pane.displayMode == .blocks))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -63,6 +66,8 @@ struct PaneView: View {
 struct BlockList: View {
     let pane: PaneModel
     let bottomInset: CGFloat
+    let gutter: ScrollerGutter
+    @State private var position = ScrollPosition(edge: .bottom)
 
     /// Space between blocks, and between the newest block and the prompt.
     static let spacing: CGFloat = 10
@@ -87,6 +92,49 @@ struct BlockList: View {
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .contentMargins(.bottom, bottomInset, for: .scrollContent)
+        .scrollPosition($position)
+        .onChange(of: pane.blocks.last?.id) {
+            // A command ended: its live rows gave way to a card of another height, and the
+            // list does not always follow that to its end by itself. Once now, and once
+            // more when the card has settled at its real height.
+            position.scrollTo(edge: .bottom)
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(300))
+                position.scrollTo(edge: .bottom)
+            }
+        }
+        .background {
+            // The list's own width, from outside it: nothing in the scroll view depends on
+            // the measurement, so taking it can't disturb where the list is scrolled to.
+            Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gutter.listWidth = $0 }
+        }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.width } action: { _, width in
+            // After this pass, not in it: the list is still settling at its bottom edge.
+            DispatchQueue.main.async { gutter.contentWidth = width }
+        }
+    }
+}
+
+/// What an always-visible scroll bar takes from the block list's right side. The bar at the
+/// bottom gives up the same, so it lines up with the blocks and leaves the scroll bar
+/// uncovered. Kept apart from the views' own state so that only the bar follows it.
+@Observable @MainActor
+final class ScrollerGutter {
+    var listWidth: CGFloat = 0
+    var contentWidth: CGFloat = 0
+
+    var width: CGFloat {
+        guard listWidth > 0, contentWidth > 0 else { return 0 }
+        return max(0, listWidth - contentWidth)
+    }
+}
+
+struct ScrollerGutterPadding: ViewModifier {
+    let gutter: ScrollerGutter
+    let applies: Bool
+
+    func body(content: Content) -> some View {
+        content.padding(.trailing, applies ? gutter.width : 0)
     }
 }
 

@@ -5,6 +5,13 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.5.0
+
+### Fixed
+
+- **The prompt lines up with the blocks.** With scroll bars set to always show, the prompt was wider than the blocks and covered the bottom of the scroll bar. It now ends where the blocks end.
+- **The list stays at the bottom when a command ends.** Stopping a command that had printed a lot could leave the list scrolled part of the way up.
+
 ## 0.4.0
 
 Swiftty is now a shell of its own. No zsh or bash runs behind a tab.
