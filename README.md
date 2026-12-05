@@ -94,6 +94,7 @@ Swiftty's own command language is small on purpose:
 | `NAME=value command` | The variable is set for that one command. `NAME=value` alone sets it for the tab. |
 | `cd`, `export`, `unset`, `alias`, `unalias`, `clear`, `exit` | Swiftty does these itself. A folder's path by itself goes there. |
 | `edit notes.txt` | Opens the file in Swiftty's own editor, over the tab: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>F</kbd> finds, <kbd>Esc</kbd> closes. A file that isn't there yet is made when you save. |
+| `browse` | Opens the file browser on the tab's folder (a click on the folder pill does the same): click a folder to go there, and the tab goes along; click a file to see it in the viewer. The way to the folder is along the bottom, each step a click away. |
 | `view photo.jpg` | Shows a file in Swiftty's own viewer: images, film and sound, PDFs and office documents; Markdown as a formatted page; CSV as a table you can sort; other text as text. A text file can be switched to the editor and back. |
 | `ll`, `gst` | Your aliases (from `~/.swifttyrc`, or made with `alias`) are expanded. |
 | <kbd>⌥</kbd> <kbd>Tab</kbd> | When a name means several things (an alias, Swiftty's own command, programs of that name in different folders), the prompt says which one will run, and <kbd>⌥</kbd> <kbd>Tab</kbd> moves to the next. The choice stays for the tab. |

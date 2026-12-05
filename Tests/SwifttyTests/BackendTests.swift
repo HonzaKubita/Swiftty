@@ -191,6 +191,35 @@ struct BackendTests {
         backend.close()
     }
 
+    @Test func theFileBrowsersRequests() async throws {
+        let (backend, listener, home) = try start(cwd: "/")
+        await listener.wait { listener.messages.contains { $0.ev == "ready" } }
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("docs/deep"), withIntermediateDirectories: true)
+        try Data("# hi\n".utf8).write(to: home.appendingPathComponent("docs/a.md"))
+        func run(_ line: String) async -> BackendMessage? { await backend.ask(BackendRequest(op: "run", text: line, cols: 80, rows: 24)) }
+        func cwd() -> String? { listener.messages.last { $0.ev == "state" }?.cwd }
+        // browse opens on the tab's folder, or goes to the one named first.
+        let here = await run("browse")
+        #expect(here?.result == "browse" && here?.path == "/")
+        let there = await run("browse ~/docs")
+        #expect(there?.result == "browse" && there?.path == home.path + "/docs" && cwd() == home.path + "/docs")
+        #expect(await run("browse ~/nothing")?.note?.text == "No folder at ~/nothing")
+        #expect(await run("browse a b")?.note?.error == true)
+        // Clicking through: the tab's folder follows, with no command and its last result kept.
+        _ = await run("false")
+        await listener.wait { listener.messages.contains { $0.ev == "exit" } }
+        let moved = await backend.ask(BackendRequest(op: "cd", path: home.path + "/docs/deep"))
+        #expect(moved?.note?.error == false && cwd() == home.path + "/docs/deep")
+        #expect(await backend.ask(BackendRequest(op: "cd", path: home.path + "/docs/a.md"))?.note?.error == true)
+        #expect(cwd() == home.path + "/docs/deep")
+        // A file is handed over as view would hand it.
+        let file = await backend.ask(BackendRequest(op: "open", path: home.path + "/docs/a.md"))
+        #expect(file?.result == "view" && file?.out == "# hi\n" && file?.size == 5)
+        #expect(await backend.ask(BackendRequest(op: "open", path: home.path + "/docs/none"))?.note?.error == true)
+        #expect(listener.messages.last { $0.ev == "state" }?.lastExit == 1)
+        backend.close()
+    }
+
     @Test func aScriptMustSayWhatRunsIt() async throws {
         let (backend, listener, home) = try start(cwd: "/")
         await listener.wait { listener.messages.contains { $0.ev == "ready" } }

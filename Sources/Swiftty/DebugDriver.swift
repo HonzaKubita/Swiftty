@@ -161,6 +161,11 @@ enum DebugDriver {
             } else {
                 lines.append("  DOC none")
             }
+            if let b = pane.browser {
+                lines.append("  BROWSER \(b.folder) items=\(b.items.count) first=\(b.items.prefix(3).map(\.name)) hidden=\(b.showsHidden) problem=\(b.problem ?? "-") cwd=\(pane.cwd)")
+            } else {
+                lines.append("  BROWSER none cwd=\(pane.cwd)")
+            }
         }
         for element in elements() {
             guard let role = element.accessibilityRole() else { continue }

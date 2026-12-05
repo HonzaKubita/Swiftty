@@ -146,6 +146,7 @@ tab.setPills([{ id: "head", symbol: "arrow.triangle.branch", text: "main", tint:
 | `help` | The tooltip |
 | `id` | Unique within the plugin (it becomes `<plugin id>.<id>`); give one to a pill that comes and goes, so it animates as itself |
 | `shrinks` | `true` for a pill that should give way first when space runs out (a long path) |
+| `run` | A command line a click on the pill runs in its tab, as if typed: `"browse"` (the folder pill opens the file browser), `"git status"`. Left out, the pill only shows. |
 
 ## The rest of `swiftty`
 

@@ -14,6 +14,7 @@ Swiftty is now a shell of its own. No zsh or bash runs behind a tab.
 - **Swiftty runs your commands itself.** It reads the line, finds the program and starts it directly. The prompt shows how a line will run before you press Return.
 - **Its own startup file.** A tab's `PATH`, variables and aliases come from `~/.swifttyrc`. Swiftty offers to bring your zsh or bash setup over, shows you the result, and saves it when you say so (also under **Shell › Startup File…**).
 - **`edit` and `view`.** `edit notes.txt` opens a file in a built-in text editor. `view photo.jpg` shows images, film and sound, PDFs and office documents; Markdown as a formatted page; CSV as a table. Both work in tabs on servers.
+- **A file browser.** Click the folder pill above the prompt (or type `browse`) to click through folders like in Finder: a folder takes the tab there, a file opens in the viewer, and the path along the bottom jumps back up.
 - **⌥Tab picks what a name means.** When a name is an alias, one of Swiftty's own commands and a program at once (or several programs), the prompt says which will run and ⌥Tab moves to the next.
 - **Plugins are small programs.** A plugin is a JavaScript file that listens to what happens in tabs and can run programs, read files and use the network. Git, Conda and the folder pill are plugins like any other; **Settings › Plugins** lists what is installed and what the plugin repository has, with updates.
 - **Stop and Kill.** ⌘. asks the running program to end, ⌥⌘. ends it at once.

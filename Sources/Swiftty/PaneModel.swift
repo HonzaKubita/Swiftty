@@ -155,6 +155,8 @@ final class PaneModel {
     var viewing: CommandBlock?
     /// The file open in the built-in editor or viewer (`edit`, `view`).
     private(set) var session: DocumentSession?
+    /// The file browser, while it is open (`browse`, or a click on the folder pill).
+    private(set) var browser: FileBrowser?
 
     var cwd: String { context.cwd }
     var usesNativePrompt: Bool { !isAlternateScreen }
@@ -378,6 +380,7 @@ final class PaneModel {
         onExit = nil
         if let session { discardCopy(of: session.document) }
         session = nil
+        browser = nil
         if pluginsKnow {
             pluginsKnow = false
             PluginRegistry.shared.closed(pluginTab)
@@ -534,10 +537,10 @@ final class PaneModel {
     /// Run the prompt's text. `done` hears false when it stays in the prompt (the line
     /// can't run as it is; the prompt says why).
     /// - Parameter inShell: hand the whole line to the real shell, whatever it is (⌘Return).
-    func submit(_ text: String, inShell: Bool = false, done: (@MainActor (Bool) -> Void)? = nil) {
+    func submit(_ text: String, inShell: Bool = false, fromPrompt: Bool = true, done: (@MainActor (Bool) -> Void)? = nil) {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // While a file is open over the pane nothing runs: opening another would drop what was typed into it.
-        guard status == .live, shellState == .prompt, grid != nil, session == nil, let backend else { done?(false); return }
+        guard status == .live, shellState == .prompt, grid != nil, session == nil, browser == nil, let backend else { done?(false); return }
         guard !line.isEmpty else { done?(true); return }
         var request = size
         request.op = "run"
@@ -547,22 +550,26 @@ final class PaneModel {
             guard let self, let message else { done?(false); return }
             switch message.result {
             case "started":
-                self.accept(line)
+                if fromPrompt { self.accept(line) }
                 self.began(CommandRecord(command: line, startedAt: Date(), viaShell: message.viaShell == true ? self.context.shellName : nil))
             case "note":
-                self.accept(line)
+                if fromPrompt { self.accept(line) }
                 if let said = message.note { self.note(line, BlockNote(said)) }
             case "variables":
-                self.accept(line)
+                if fromPrompt { self.accept(line) }
                 self.showingEnvironment = true
                 self.note(line, BlockNote(symbol: "list.bullet.rectangle", text: "\(self.context.environment.count) variables"))
             case "clear":
-                self.accept(line)
+                if fromPrompt { self.accept(line) }
                 self.clearScreen()
                 self.commandEnded()
+            case "browse":
+                // The file browser opens over the pane, on the tab's folder.
+                if fromPrompt { self.accept(line) }
+                if let path = message.path { self.browse(path) }
             case "edit", "view":
                 // Swiftty's own editor and viewer open over the pane.
-                self.accept(line)
+                if fromPrompt { self.accept(line) }
                 guard let path = message.path else { break }
                 let shown = self.shell.abbreviated(path)
                 let viewing = message.result == "view"
@@ -572,7 +579,7 @@ final class PaneModel {
                                    size: message.size ?? 0, mode: .edit))
                 self.note(line, BlockNote(symbol: viewing ? "eye" : "square.and.pencil", text: shown))
             case "exit":
-                self.accept(line)
+                if fromPrompt { self.accept(line) }
                 let onExit = self.onExit
                 self.onExit = nil
                 onExit?()
@@ -711,6 +718,43 @@ final class PaneModel {
             PluginRegistry.shared.opened(pluginTab)
         }
         PluginRegistry.shared.emit(.prompt, in: pluginTab)
+    }
+
+    /// A click on a pill that runs a command (the folder pill opens the file browser): the
+    /// line runs as if typed, without touching what is in the command line or its history.
+    func run(pill: StatusPill) {
+        guard let line = pill.run, !line.isEmpty else { return }
+        submit(line, fromPrompt: false)
+    }
+
+    /// Open the file browser on a folder of the tab's machine.
+    private func browse(_ folder: String) {
+        browser = FileBrowser(folder: folder, tab: FileBrowser.Tab(
+            list: { [weak self] folder in
+                await self?.backend?.ask(BackendRequest(op: "list", dir: folder, limit: 5000))?.entries?
+                    .map { DirectoryEntry(name: $0.n, isDirectory: $0.d, isExecutable: $0.x) }
+            },
+            goTo: { [weak self] folder in
+                guard let note = await self?.backend?.ask(BackendRequest(op: "cd", path: folder))?.note else { return "The tab is gone" }
+                return note.error ? note.text : nil
+            },
+            view: { [weak self] file in
+                guard let self, let reply = await self.backend?.ask(BackendRequest(op: "open", path: file)) else { return "The tab is gone" }
+                guard reply.result == "view", let path = reply.path else { return reply.note?.text ?? "Can't open that" }
+                self.open(.viewing(path: path, shownPath: self.shell.abbreviated(path), text: reply.out, size: reply.size ?? 0))
+                return nil
+            },
+            close: { [weak self] in
+                guard let self, let browser = self.browser else { return }
+                self.browser = nil
+                // What the browsing came to, as one line of the tab's history.
+                if browser.folder != browser.start {
+                    self.note("browse", BlockNote(symbol: "folder", text: self.shell.abbreviated(browser.folder)))
+                }
+                DispatchQueue.main.async { self.focus() }
+            },
+            home: context.home, isRemote: isRemote, machineName: isRemote ? hostName : "This Mac"))
+        browser?.focus()
     }
 
     /// Open a file in the editor or the viewer, over the pane.
@@ -868,6 +912,8 @@ final class PaneModel {
     func focus() {
         // The editor or the Markdown viewer is open over the pane: the keys are its.
         guard session == nil else { return }
+        // The file browser is open: the keys are its list's.
+        if let browser { browser.focus(); return }
         if usesNativePrompt && shellState == .prompt && status == .live, let promptView, let window = promptView.window {
             window.makeFirstResponder(promptView)
         } else if let window = terminalView.window {

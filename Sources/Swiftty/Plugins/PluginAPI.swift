@@ -61,6 +61,8 @@ struct StatusPill: Sendable, Hashable, Identifiable {
     var help: String?
     /// The pill gives way first when space runs out (a long folder name).
     var shrinks = false
+    /// A command line a click on the pill runs in its tab ("browse" for the folder pill).
+    var run: String?
 }
 
 // MARK: - Completions

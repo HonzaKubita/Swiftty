@@ -361,6 +361,27 @@ func (b *backend) handle(r request) {
 		go b.write(r)
 	case "bytes":
 		go b.bytes(r)
+	case "cd":
+		// The file browser moved to another folder: the tab goes along, without a command.
+		b.mu.Lock()
+		n := b.shell.goTo(b.shell.absolute(r.Path))
+		if !n.Error {
+			b.sendState()
+		}
+		b.reply(r.ID, message{Result: "note", Note: &n})
+		b.mu.Unlock()
+	case "open":
+		// The file browser opened a file: what `view` would answer, without a command.
+		b.mu.Lock()
+		last := b.shell.LastExit
+		m := b.open(&Plan{Name: "view", args: []string{r.Path}}, func(n note) message { return message{Result: "note", Note: &n} })
+		if b.shell.LastExit != last {
+			// Looking at a file isn't a command: the last one's result stands.
+			b.shell.LastExit = last
+			b.sendState()
+		}
+		b.reply(r.ID, m)
+		b.mu.Unlock()
 	case "rc":
 		go b.rc(r)
 	case "import":
@@ -472,17 +493,20 @@ func (b *backend) builtin(p *Plan, done func(note) message) message {
 		} else {
 			path = s.absolute(target)
 		}
-		info, err := os.Stat(path)
-		if err != nil || !info.IsDir() {
-			return done(note{Kind: "error", Text: "No folder at " + s.abbreviated(path), Error: true})
+		return done(s.goTo(path))
+	case "browse":
+		// The app's file browser, on the tab's folder or the one named (which the tab then moves to).
+		if len(p.args) > 1 {
+			return done(note{Kind: "error", Text: "browse shows one folder: browse ~/projects", Error: true})
 		}
-		if syscall.Access(path, 1) != nil {
-			return done(note{Kind: "error", Text: "No permission to open " + s.abbreviated(path), Error: true})
+		if len(p.args) == 1 {
+			if n := s.goTo(s.absolute(p.args[0])); n.Error {
+				return done(n)
+			}
 		}
-		if path != s.Cwd {
-			s.PrevCwd, s.Cwd = s.Cwd, path
-		}
-		return done(note{Kind: "folder", Text: s.abbreviated(path)})
+		s.LastExit = 0
+		b.sendState()
+		return message{Result: "browse", Path: s.Cwd}
 	case "export", "unset", "alias", "unalias":
 		if p.Name == "export" && len(p.args) == 0 {
 			return message{Result: "variables"}

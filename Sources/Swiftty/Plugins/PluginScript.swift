@@ -438,7 +438,7 @@ final class PluginScript: Identifiable {
             return StatusPill(id: plugin.id + "." + (string(pill, "id") ?? "pill\(index)"),
                               symbol: string(pill, "symbol") ?? plugin.symbol, text: text,
                               tint: StatusPill.Tint(name: string(pill, "tint")), help: string(pill, "help"),
-                              shrinks: flag(pill, "shrinks"))
+                              shrinks: flag(pill, "shrinks"), run: string(pill, "run"))
         }
     }
 

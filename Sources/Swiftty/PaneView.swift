@@ -38,6 +38,7 @@ struct PaneView: View {
         }
         .environmentList(pane)
         .outputViewer(pane)
+        .fileBrowser(pane)
         .documentViewer(pane)
         .background(Color(nsColor: .textBackgroundColor))
         .animation(.spring(duration: 0.35, bounce: 0.15), value: pane.usesNativePrompt)
@@ -310,7 +311,7 @@ struct ContextChips: View {
         let pills = pane.pills
         HStack(spacing: 6) {
             ForEach(pills) { pill in
-                Chip(pill: pill)
+                Chip(pill: pill, pane: pane)
                     .layoutPriority(pill.shrinks ? 0 : 1)
                     .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
@@ -322,8 +323,23 @@ struct ContextChips: View {
 
 struct Chip: View {
     let pill: StatusPill
+    var pane: PaneModel?
+    @State private var hovering = false
 
     var body: some View {
+        if pill.run != nil, let pane {
+            // A pill that does something: a click runs its command in the tab.
+            Button { pane.run(pill: pill) } label: {
+                label.background(.primary.opacity(hovering ? 0.1 : 0), in: .capsule)
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+        } else {
+            label
+        }
+    }
+
+    private var label: some View {
         Label(pill.text, systemImage: pill.symbol)
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(pill.tint.color)
@@ -559,7 +575,8 @@ struct PromptHint: View {
             if let files = plan.globbed, files > 0 { text += " · \(files) of \(plan.argc) arguments from * ?" }
             return ("play.fill", text, .secondary)
         case "builtin":
-            let what = ["cd": "Change folder", "edit": "Open in Swiftty's editor", "view": "Show in Swiftty's viewer"]
+            let what = ["cd": "Change folder", "edit": "Open in Swiftty's editor", "view": "Show in Swiftty's viewer",
+                        "browse": "Browse the folder's files"]
             return ("swift", (what[plan.name ?? ""] ?? "Swiftty's own \(plan.name ?? "command")") + others, .secondary)
         case "assign":
             return ("equal.circle", "Sets " + (plan.names ?? []).joined(separator: ", "), .secondary)

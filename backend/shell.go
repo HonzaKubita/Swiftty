@@ -90,7 +90,9 @@ type Plan struct {
 
 var builtins = map[string]bool{"cd": true, "export": true, "unset": true, "alias": true, "unalias": true, "exit": true, "clear": true,
 	// The app's own text editor and its viewer (images, video, PDF, Markdown…).
-	"edit": true, "view": true}
+	"edit": true, "view": true,
+	// The app's file browser.
+	"browse": true}
 
 // The built-in commands that only change what the shell knows: the startup file's lines.
 var settings = map[string]bool{"export": true, "unset": true, "alias": true, "unalias": true}
@@ -100,6 +102,21 @@ type note struct {
 	Kind  string `json:"kind"` // folder, set, removed, variables, error
 	Text  string `json:"text"`
 	Error bool   `json:"error"`
+}
+
+// goTo makes a folder the shell's own, when it is one that can be opened.
+func (s *Shell) goTo(path string) note {
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return note{Kind: "error", Text: "No folder at " + s.abbreviated(path), Error: true}
+	}
+	if syscall.Access(path, 1) != nil {
+		return note{Kind: "error", Text: "No permission to open " + s.abbreviated(path), Error: true}
+	}
+	if path != s.Cwd {
+		s.PrevCwd, s.Cwd = s.Cwd, path
+	}
+	return note{Kind: "folder", Text: s.abbreviated(path)}
 }
 
 // set carries out export, unset, alias or unalias.
