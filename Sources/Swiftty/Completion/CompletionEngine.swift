@@ -33,7 +33,7 @@ struct CompletionEngine: Sendable {
 
     /// - Parameter recentCommands: command names from history, newest first; used
     ///   when the shell's PATH can't be listed.
-    func completions(text: String, caret: Int, shell: ShellSnapshot, host: ShellHost,
+    func completions(text: String, caret: Int, shell: ShellSnapshot, host: HostFiles,
                      recentCommands: [String] = []) async -> Result {
         let line = CommandLine.parse(text, caret: caret)
         let words = Self.strippingWrappers(line.words)
@@ -83,7 +83,7 @@ struct CompletionEngine: Sendable {
         return Array(rest)
     }
 
-    private func commandNames(matching current: String, shell: ShellSnapshot, host: ShellHost,
+    private func commandNames(matching current: String, shell: ShellSnapshot, host: HostFiles,
                               recent: [String]) async -> [Completion] {
         var detail: [String: String] = [:]
         var names = Set(Self.builtins)
@@ -91,7 +91,7 @@ struct CompletionEngine: Sendable {
             names.insert(name)
             if let summary = spec.summary { detail[name] = summary }
         }
-        if let path = shell["core.path"] {
+        if let path = shell.path {
             names.formUnion(await executables.names(path: path, host: host))
         } else {
             names.formUnion(recent)
@@ -196,7 +196,7 @@ struct CompletionEngine: Sendable {
         return ArgumentHelp(parts: parts, summary: spec.hints[index].summary ?? spec.summary)
     }
 
-    static func complete(_ root: CommandSpec, request: CompletionRequest, host: ShellHost) async -> [Completion] {
+    static func complete(_ root: CommandSpec, request: CompletionRequest, host: HostFiles) async -> [Completion] {
         let resolved = resolve(root, arguments: request.words.dropFirst())
         let spec = resolved.spec
         let current = request.current
@@ -223,7 +223,7 @@ struct CompletionEngine: Sendable {
         return items
     }
 
-    private static func values(of source: ArgumentSource, request: CompletionRequest, host: ShellHost) async -> [Completion] {
+    private static func values(of source: ArgumentSource, request: CompletionRequest, host: HostFiles) async -> [Completion] {
         switch source.storage {
         case .files(let directoriesOnly):
             return await PathCompleter.complete(request.current, shell: request.shell, host: host,

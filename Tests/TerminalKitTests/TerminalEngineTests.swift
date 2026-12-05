@@ -15,15 +15,6 @@ struct TerminalEngineTests {
         #expect(f.cells[0][3].flags & 1 == 1) // bold
     }
 
-    @Test func reportsSemanticPrompts() throws {
-        let t = try TerminalEngine(columns: 40, rows: 5)
-        var events: [SemanticPromptEvent] = []
-        t.onSemanticPrompt = { events.append($0) }
-        t.write(Data("\u{1b}]133;A\u{07}$ \u{1b}]133;B\u{07}ls\r\n\u{1b}]133;C\u{07}out\r\n\u{1b}]133;D;2\u{07}".utf8))
-        #expect(events.contains(.promptStart))
-        #expect(events.contains(.commandEnd(exitCode: 2)))
-    }
-
     @Test func answersTheProgram() throws {
         let t = try TerminalEngine(columns: 20, rows: 3)
         var replies = Data()

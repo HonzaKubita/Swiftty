@@ -15,14 +15,13 @@ private let files: [String: [DirectoryEntry]] = [
              .init(name: "notes", isDirectory: false)],
 ]
 
-private let host = ShellHost(id: "test", isLocal: true) { directory, prefix, _ in
+private let host = HostFiles(id: "test", isLocal: true) { directory, prefix, _ in
     files[directory]?.filter { $0.name.lowercased().hasPrefix(prefix.lowercased()) }
 }
 
 private func shell(_ values: [String: String] = [:]) -> ShellSnapshot {
-    var all = ["core.path": "/bin"]
-    all.merge(values) { $1 }
-    return ShellSnapshot(cwd: "/work", home: "/home/me", isLocal: true, lastExitCode: nil, values: all)
+    ShellSnapshot(cwd: "/work", home: "/home/me", isLocal: true, lastExitCode: nil,
+                  environment: ["PATH": "/bin"], values: values)
 }
 
 private func complete(_ text: String, _ values: [String: String] = [:]) async -> [Completion] {
@@ -151,17 +150,20 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
 @Suite struct PillTests {
     @Test func gitAndCondaPills() {
         let plugins: [any SwifttyPlugin] = [CorePlugin(), GitPlugin(), CondaPlugin()]
-        var s = shell(["git.head": "main", "conda.env": "robot"])
+        var s = shell(["git.head": "main"])
+        s.environment["CONDA_DEFAULT_ENV"] = "robot"
         s.cwd = "/home/me/projects"
         s.lastExitCode = 2
         let pills = plugins.flatMap { $0.pills(for: s) }
         #expect(pills.map(\.text) == ["~/projects", "exit 2", "main", "robot"])
 
-        s.values = ["git.head": "detached:4ebafeb", "conda.env": "/opt/envs/thing"]
+        s.values = ["git.head": "detached:4ebafeb"]
+        s.environment["CONDA_DEFAULT_ENV"] = "/opt/envs/thing"
         s.lastExitCode = 0
         #expect(plugins.flatMap { $0.pills(for: s) }.map(\.text) == ["~/projects", "4ebafeb", "thing"])
 
         s.values = [:]
+        s.environment = [:]
         #expect(plugins.flatMap { $0.pills(for: s) }.map(\.id) == ["core.cwd"])
     }
 
@@ -188,8 +190,8 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
 
     @Test(arguments: ["/bin/sh", "/bin/zsh", "/bin/bash"])
     func probesReport(shell: String) throws {
-        let out = try #require(Subprocess.run(shell, ["-c", ShellReport.script(probes: Self.probes)], cwd: "/usr"))
-        #expect(ShellReport.decode(Data(out.utf8)) == [
+        let out = try #require(Subprocess.run(shell, ["-c", ProbeScript.script(probes: Self.probes)], cwd: "/usr"))
+        #expect(ProbeScript.decode(Data(out.utf8)) == [
             "t.plain": "hello world", "t.lines": "a\nb", "t.empty": "", "t.fails": "",
             "t.shared": "/usr", "t.sees": "1",
         ])
@@ -201,15 +203,15 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = Subprocess.run("/bin/sh", ["-c", "git init -q -b trunk && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x && git branch other"], cwd: dir.path)
         let probes = PluginRegistry.builtins.flatMap(\.probes)
-        var values = await ShellReport.runLocally(probes: probes, cwd: dir.path)
+        var values = await ProbeScript.runLocally(probes: probes, cwd: dir.path)
         #expect(values["git.head"] == "trunk")
         #expect(values["git.refs"] == "refs/heads/other\nrefs/heads/trunk")
 
         _ = Subprocess.run("/bin/sh", ["-c", "git switch -q other"], cwd: dir.path)
-        values = await ShellReport.runLocally(probes: probes, cwd: dir.path)
+        values = await ProbeScript.runLocally(probes: probes, cwd: dir.path)
         #expect(values["git.head"] == "other")
 
-        values = await ShellReport.runLocally(probes: probes, cwd: "/")
+        values = await ProbeScript.runLocally(probes: probes, cwd: "/")
         #expect(values["git.head"] == "")
         #expect(values["git.refs"] == "")
     }
@@ -234,7 +236,7 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
         defer { try? FileManager.default.removeItem(at: dir) }
         try Data(#"{\#n  "name": "my-app",\#n  "scripts": {\#n    "build": "tsc",\#n    "test": "jest"\#n  }\#n}\#n"#.utf8)
             .write(to: dir.appendingPathComponent("package.json"))
-        let values = await ShellReport.runLocally(probes: plugin.probes, cwd: dir.path)
+        let values = await ProbeScript.runLocally(probes: plugin.probes, cwd: dir.path)
         #expect(values["npm.name"] == "my-app")
         #expect(values["npm.scripts"] == "build\ntest")
 
@@ -276,11 +278,15 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
     }
 }
 
-extension ShellReport {
+extension ProbeScript {
     /// Runs the probes as a tab does after a command.
     static func runLocally(probes: [ShellProbe], cwd: String) async -> [String: String] {
         let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
-        return await run(probes: probes, cwd: cwd, environment: ["PATH": path, "HOME": NSHomeDirectory()])
+        let script = script(probes: probes)
+        return await Task.detached {
+            decode(Data((Subprocess.run("/bin/sh", ["-c", script], cwd: cwd,
+                                        environment: ["PATH": path, "HOME": NSHomeDirectory()]) ?? "").utf8))
+        }.value
     }
 }
 

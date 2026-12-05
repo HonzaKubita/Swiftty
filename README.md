@@ -29,6 +29,7 @@
 - **You see how a line will run before you run it.** As you type, the prompt colors the command and says what will happen: the program's full path, "Change folder", "Runs in zsh: a pipe", or in red that there is no such program. A line that can't run stays in the prompt instead of printing an error.
 - **zsh when you need it.** Pipes, redirection, loops and the functions from your `.zshrc` (`conda activate`, `nvm use`) run in zsh with the tab's folder and variables, and what zsh changes comes back to the tab. <kbd>⌘</kbd> <kbd>Return</kbd> runs any line that way.
 - **Command blocks.** Every command becomes its own card with its exit status and how long it took. Output is native, selectable text you can copy, drag, or search, and failed commands are outlined in red. Swiftty's own commands (`cd`, `export`) answer in one line instead of printing text.
+- **Long output stays manageable.** A block shows the end of a long output; **Show All** (<kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> for the last command) opens all of it, up to 50,000 lines, in a scrolling view with Find.
 - **Hints for what comes next.** While you type an argument, Swiftty shows what it is: `git clone ‹url› [‹folder›]` with a line about the one you are on.
 - **Completions as you type.** After a command, matching files and folders appear right away. <kbd>Tab</kbd> moves through them, <kbd>Return</kbd> uses one, and <kbd>Return</kbd> with nothing picked runs the command. Grey inline suggestions come from your history; <kbd>→</kbd> accepts them.
 - **Pick between programs with the same name.** When your PATH holds two `python3`, the prompt shows which one will run, and <kbd>⌥</kbd> <kbd>Tab</kbd> switches to the next for that tab.
@@ -65,6 +66,7 @@ Swiftty keeps itself up to date: it checks for new versions automatically and in
 | <kbd>⌘</kbd> <kbd>Return</kbd> | Run the line in zsh |
 | <kbd>⌥</kbd> <kbd>Tab</kbd> | Use the next program with the same name |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Show the tab's variables |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> | Show all of the last command's output |
 | <kbd>⌘</kbd> <kbd>T</kbd> | New tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | New tab on… (pick the machine) |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close tab |
@@ -132,6 +134,8 @@ Swiftty is two programs:
   starts programs on pseudo-terminals, hands lines to zsh, and lists files for completion.
 
 Each tab has its own backend. On this Mac it is a child process of the app; on a server it is started through ssh.
+Each command gets a terminal of its own (Ghostty's engine), shown live while the program runs and read as text into
+the command's block when it ends, so nothing one program does to its terminal reaches the next.
 Either way the two talk over the backend's standard input and output, in small length-prefixed messages described
 at the top of [`backend/main.go`](backend/main.go).
 

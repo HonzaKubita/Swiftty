@@ -45,6 +45,35 @@ struct CommandBlock: Identifiable, Hashable {
     var duration: TimeInterval?
     var viaShell: String?
     var note: BlockNote?
+    /// What the block shows of a long output: its last lines. The whole of it stays in `output`.
+    var preview: StyledText
+    /// How many lines of `output` are above the preview.
+    var hiddenLines: Int
+    /// True when the program printed more than a terminal keeps: `output` is only its end.
+    var lostStart = false
+
+    /// A block shows this many lines of a longer output; the rest opens with Show All.
+    static let previewLines = 300
+
+    init(id: UUID, command: String, output: StyledText, exitCode: Int32?, duration: TimeInterval? = nil,
+         viaShell: String? = nil, note: BlockNote? = nil) {
+        self.id = id
+        self.command = command
+        self.output = output
+        self.exitCode = exitCode
+        self.duration = duration
+        self.viaShell = viaShell
+        self.note = note
+        let lines = output.lineCount
+        // A little over the limit isn't worth hiding anything for.
+        if lines > Self.previewLines + 100 {
+            preview = output.lastLines(Self.previewLines)
+            hiddenLines = lines - Self.previewLines
+        } else {
+            preview = output
+            hiddenLines = 0
+        }
+    }
 
     var failed: Bool { (exitCode ?? 0) != 0 }
 }
@@ -59,10 +88,13 @@ struct ShellContext: Equatable {
     var shellName = "zsh"
 }
 
-/// One terminal. The pane is the front half: it draws, and takes typing. The shell is
+/// One tab's contents. The pane is the front half: it draws, and takes typing. The shell is
 /// a swiftty-backend process, on this Mac or on a server over ssh, which keeps the
-/// folder and the variables, reads command lines and runs programs. The engine reads
-/// what programs print, and the command blocks are built from it.
+/// folder and the variables, reads command lines and runs programs.
+///
+/// Every command gets a terminal of its own: an engine made when the program starts, shown
+/// live while it runs, and read as text into the command's block when it ends. Nothing a
+/// program does to its terminal (colors, modes, a full-screen display) outlives it.
 @MainActor
 @Observable
 final class PaneModel {
@@ -108,7 +140,7 @@ final class PaneModel {
     private(set) var isAlternateScreen = false
     private(set) var title = ""
     private(set) var context = ShellContext()
-    /// What the plugins' probes printed after the last command (see `ShellReport`).
+    /// What the plugins' probes printed after the last command (see `ProbeScript`).
     private(set) var shellValues: [String: String] = [:]
     private(set) var blocks: [CommandBlock] = []
     private(set) var running: CommandRecord?
@@ -119,6 +151,8 @@ final class PaneModel {
     var promptText = ""
     /// ⇧⌘E: the environment list is showing.
     var showingEnvironment = false
+    /// The block whose whole output is open in the output viewer.
+    var viewing: CommandBlock?
 
     var cwd: String { context.cwd }
     var usesNativePrompt: Bool { !isAlternateScreen }
@@ -128,17 +162,14 @@ final class PaneModel {
 
     /// The shell's state, as plugins see it.
     var shell: ShellSnapshot {
-        var values = shellValues
-        values["core.home"] = context.home
-        values["core.path"] = context.environment["PATH"]
-        return ShellSnapshot(cwd: context.cwd, home: context.home, isLocal: !isRemote,
-                             lastExitCode: blocks.last?.exitCode, values: values)
+        ShellSnapshot(cwd: context.cwd, home: context.home, isLocal: !isRemote, lastExitCode: blocks.last?.exitCode,
+                      environment: context.environment, values: shellValues)
     }
 
     /// The files of the machine the shell is on, for completion.
-    var files: ShellHost {
+    var files: HostFiles {
         guard let backend else { return .local }
-        return ShellHost(id: hostID, isLocal: !isRemote, list: { directory, prefix, limit in
+        return HostFiles(id: hostID, isLocal: !isRemote, list: { directory, prefix, limit in
             guard let entries = await backend.ask(BackendRequest(op: "list", dir: directory, prefix: prefix, limit: limit))?.entries
             else { return nil }
             return entries.map { DirectoryEntry(name: $0.n, isDirectory: $0.d, isExecutable: $0.x) }
@@ -147,7 +178,9 @@ final class PaneModel {
         })
     }
 
+    /// Shows the running command's terminal. One view for the tab; its engine changes per command.
     @ObservationIgnored let terminalView: TerminalView
+    /// The running command's terminal; nil while nothing runs.
     @ObservationIgnored private(set) var engine: TerminalEngine?
     /// The backend the tab talks to now.
     @ObservationIgnored private var backend: BackendConnection?
@@ -181,14 +214,7 @@ final class PaneModel {
         terminalView.terminalDelegate = self
         terminalView.sizesGridToBounds = false
         terminalView.rowWindowProvider = { [weak self] frame in self?.liveWindow(for: frame) }
-        engine = try? TerminalEngine()
-        engine?.onTitleChanged = { [weak self] t in self?.title = t }
-        engine?.onBell = { NSSound.beep() }
-        // Programs ask the terminal things (cursor position, colors): answer them.
-        engine?.onReply = { [weak self] data in self?.backend?.type(data) }
-        terminalView.engine = engine
         configureTerminalView()
-        applyTheme()
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.applyTheme() }
         }
@@ -206,24 +232,29 @@ final class PaneModel {
             return
         }
         do {
-            backend = try connect(executable: binary.path, arguments: [], cwd: destination == nil ? startDirectory : nil)
+            backend = try connect(executable: binary.path, arguments: [], cwd: destination == nil ? startDirectory : nil,
+                                  machine: HostModel.localId)
         } catch {
             status = .failed("Swiftty's backend didn't start: \(error.localizedDescription)")
         }
     }
 
     /// Start a backend and ask it to get ready. Its words reach `heard` with the connection they came from.
-    private func connect(executable: String, arguments: [String], cwd: String?) throws -> BackendConnection {
+    private func connect(executable: String, arguments: [String], cwd: String?, machine: String) throws -> BackendConnection {
         let box = ConnectionBox()
         let connection = try BackendConnection(executable: executable, arguments: arguments) { [weak self] event in
             if let self, let connection = box.connection { self.heard(event, from: connection) }
         }
         box.connection = connection
-        connection.send(BackendRequest(op: "init", cwd: cwd, lang: Backend.language))
+        connection.send(BackendRequest(op: "init", cwd: cwd, lang: Backend.language, boot: Self.boots[machine]))
         return connection
     }
 
     private final class ConnectionBox: @unchecked Sendable { weak var connection: BackendConnection? }
+
+    /// What each machine's login environment last was ("local", "ssh:host"). A new tab's
+    /// backend starts from it at once and reads the real thing again in the background.
+    private static var boots: [String: BackendBoot] = [:]
 
     private func heard(_ event: BackendConnection.Event, from connection: BackendConnection) {
         if connection === remoteCandidate {
@@ -236,6 +267,7 @@ final class PaneModel {
             receive(data)
         case .message(let message):
             switch message.ev {
+            case "boot": if let boot = message.boot { Self.boots[hostID] = boot }
             case "state": apply(state: message)
             case "ready": ready()
             case "exit": finished(code: message.code ?? -1)
@@ -387,7 +419,8 @@ final class PaneModel {
         remote = .switching
         status = .connecting("Starting Swiftty's backend on \(hostName)…")
         do {
-            remoteCandidate = try connect(executable: SSH.executable, arguments: SSH.backendCommand(destination), cwd: nil)
+            remoteCandidate = try connect(executable: SSH.executable, arguments: SSH.backendCommand(destination), cwd: nil,
+                                          machine: "ssh:" + destination)
         } catch {
             plainSSH()
         }
@@ -513,11 +546,22 @@ final class PaneModel {
         commandEnded()
     }
 
-    /// The backend started a program: what it prints from here is this command's output.
+    /// A fresh terminal for a command, the size of the pane's grid.
+    private func makeEngine() -> TerminalEngine? {
+        guard let grid, let engine = try? TerminalEngine(columns: grid.columns, rows: grid.rows) else { return nil }
+        engine.resize(columns: grid.columns, rows: grid.rows, cellWidth: grid.cellWidth, cellHeight: grid.cellHeight)
+        engine.onTitleChanged = { [weak self] t in self?.title = t }
+        engine.onBell = { NSSound.beep() }
+        // Programs ask the terminal things (cursor position, colors): answer them.
+        engine.onReply = { [weak self] data in self?.backend?.type(data) }
+        applyTheme(to: engine)
+        return engine
+    }
+
+    /// The backend started a program: it gets a terminal of its own.
     private func began(_ record: CommandRecord) {
-        terminalView.scrollToBottom()
-        // Mark where the output starts, the way a shell's integration would.
-        engine?.write(Data("\u{1b}]133;A\u{07}\u{1b}]133;B\u{07}\r\n\u{1b}]133;C\u{07}".utf8))
+        engine = makeEngine()
+        terminalView.engine = engine
         running = record
         liveRows = 1
         shellState = .running
@@ -525,31 +569,32 @@ final class PaneModel {
         updateFocus()
     }
 
-    /// The program ended: its output becomes a block.
+    /// The program ended: what its terminal holds becomes the block's text, and the terminal goes.
     private func finished(code: Int32) {
         guard let record = running else { return }
-        if let engine {
-            // Undo what the program may have left switched on (full screen, mouse, hidden cursor).
-            // (Leaving the full screen also moves the cursor back, so only when it is on.)
-            if engine.isAlternateScreen { engine.write(Data("\u{1b}[?1049l".utf8)) }
-            engine.write(Data("\u{1b}[?1l\u{1b}[?25h\u{1b}[?2004l\u{1b}[?1004l\u{1b}[?1000l\u{1b}[?1002l\u{1b}[?1003l\u{1b}[?1006l\u{1b}>\u{1b}[0m".utf8))
-            engine.write(Data("\u{1b}]133;D;\(code)\u{07}".utf8))
-        }
-        let output = engine?.captureFinishedOutput() ?? StyledText()
-        // Start the next command on a line of its own, whether or not this one ended its last line.
-        engine?.write(Data((String(repeating: " ", count: max((grid?.columns ?? 80) - 1, 1)) + "\r\u{1b}[K").utf8))
-        noteScreen()
+        // A full-screen program that was killed never left its full screen: what it printed
+        // before entering it is the output.
+        if engine?.isAlternateScreen == true { engine?.write(Data("\u{1b}[?1049l".utf8)) }
+        let output = engine?.captureOutput() ?? StyledText()
+        // The terminal drops its oldest lines a page at a time, a little before the limit.
+        let lostStart = (engine?.totalRows ?? 0) >= TerminalEngine.defaultScrollbackLines * 9 / 10
+        engine = nil
+        terminalView.engine = nil
+        title = ""
+        isAlternateScreen = false
 
         let phase = remote
         #if DEBUG
         if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_TRACE"] != nil {
-            FileHandle.standardError.write(Data("FINISHED \(record.command) code=\(code) phase=\(phase) output=\(output.plainText.prefix(120))\n".utf8))
+            FileHandle.standardError.write(Data("FINISHED \(record.command) code=\(code) phase=\(phase) lines=\(output.plainText.split(separator: "\n", omittingEmptySubsequences: false).count) output=\(output.plainText.prefix(60))\n".utf8))
         }
         #endif
         // Connecting quietly leaves no block behind; only a failed attempt shows what ssh said.
         if !(phase == .detecting && code == 0) {
-            blocks.append(CommandBlock(id: record.id, command: record.command, output: output, exitCode: code,
-                                       duration: Date().timeIntervalSince(record.startedAt), viaShell: record.viaShell))
+            var block = CommandBlock(id: record.id, command: record.command, output: output, exitCode: code,
+                                     duration: Date().timeIntervalSince(record.startedAt), viaShell: record.viaShell)
+            block.lostStart = lostStart
+            blocks.append(block)
         }
         running = nil
         shellState = .prompt
@@ -585,9 +630,9 @@ final class PaneModel {
         let round = probeRound
         let probes = PluginRegistry.shared.probes
         guard !probes.isEmpty else { return }
-        backend.request(BackendRequest(op: "sh", script: ShellReport.script(probes: probes))) { [weak self] message in
+        backend.request(BackendRequest(op: "sh", script: ProbeScript.script(probes: probes))) { [weak self] message in
             guard let self, round == self.probeRound, let out = message?.out else { return }
-            let values = ShellReport.decode(Data(out.utf8))
+            let values = ProbeScript.decode(Data(out.utf8))
             if values != self.shellValues { self.shellValues = values }
         }
     }
@@ -614,27 +659,20 @@ final class PaneModel {
         terminalView.refresh()
     }
 
-    /// Viewport rows of the running command's output.
+    /// The rows of the running command's terminal that it has written so far: the live
+    /// block grows with the output instead of showing a screenful of blank rows.
     private func liveWindow(for frame: TerminalFrame) -> Range<Int>? {
         guard displayMode == .blocks else { return nil }
         let cursorIndex = frame.cursor.y - frame.firstRow
-        guard cursorIndex >= 0, cursorIndex < frame.rowSemantic.count else { return nil }
-        // Output starts after the last prompt/command-line row above the cursor.
-        var startIndex = frame.firstRow < 0 ? -frame.firstRow : 0
-        var i = cursorIndex
-        while i >= 0 {
-            if frame.rowSemantic[i] != 0 { startIndex = i + 1; break }
-            i -= 1
-        }
-        let start = startIndex + frame.firstRow
-        var end = frame.cursor.y
+        guard cursorIndex >= 0, cursorIndex < frame.cells.count else { return nil }
+        var last = frame.cursor.y
         // Leave out a blank cursor row at the end, unless it's all there is.
-        if end > start, frame.cells[cursorIndex].allSatisfy(\.isBlank) { end -= 1 }
-        let count = max(1, end - start + 1)
+        if last > 0, frame.cells[cursorIndex].allSatisfy(\.isBlank) { last -= 1 }
+        let count = max(1, last + 1)
         if count != liveRows {
             DispatchQueue.main.async { [weak self] in self?.liveRows = count }
         }
-        return start..<(start + count)
+        return 0..<count
     }
 
     /// Size the terminal grid from the pane's size.
@@ -672,18 +710,20 @@ final class PaneModel {
         submit(block.command, inShell: block.viaShell != nil)
     }
 
-    /// ⌘K: remove the blocks and clear the terminal.
+    /// ⌘K: remove the finished blocks. (A running program keeps its own terminal.)
     func clearScreen() {
         blocks.removeAll()
-        // A running program keeps its screen; otherwise clear our own copy, scrollback included.
-        guard shellState == .prompt, !isAlternateScreen else { return }
-        engine?.write(Data("\u{1b}[H\u{1b}[2J\u{1b}[3J".utf8))
+    }
+
+    /// The appearance changed: the running command's terminal follows.
+    private func applyTheme() {
+        if let engine { applyTheme(to: engine) }
         terminalView.refresh()
     }
 
-    private func applyTheme() {
+    private func applyTheme(to engine: TerminalEngine) {
         let dark = NSApp.effectiveAppearance.isDark
-        engine?.setDefaultColors(
+        engine.setDefaultColors(
             foreground: RGB(hex: TerminalTheme.foreground(dark: dark)),
             background: RGB(hex: TerminalTheme.background(dark: dark)),
             cursor: RGB(hex: TerminalTheme.foreground(dark: dark)),
@@ -752,6 +792,12 @@ enum DebugAutorun {
         pane.terminalView.window?.makeKeyAndOrderFront(nil)
         let cmd = q.removeFirst()
         queue = q
+        // "view!" opens the last block's whole output, as Show All does.
+        if cmd == "view!" {
+            pane.viewing = pane.lastFinished
+            busy = false
+            return
+        }
         Task {
             try? await Task.sleep(for: .milliseconds(400))
             // "zsh!line" runs the line in the shell, as ⌘Return does; "cycle!line" presses ⌥Tab on it first.

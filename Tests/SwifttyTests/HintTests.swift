@@ -60,6 +60,18 @@ import Testing
         #expect(CompletionEngine(specs: npm.commands).argumentHelp(text: "npm run ", caret: 8)?.placeholder == "‹script›")
     }
 
+    @Test func pillsCanShowTheTabsVariables() throws {
+        let plugin = try UserPlugin(json: Data(#"""
+        { "id": "aws", "pills": [ { "text": "{$AWS_PROFILE}", "help": "Profile {$AWS_PROFILE} in {$AWS_REGION}" },
+                                   { "text": "debug", "when": "$DEBUG" } ] }
+        """#.utf8))
+        var shell = ShellSnapshot()
+        #expect(plugin.pills(for: shell).isEmpty)
+        shell.environment = ["AWS_PROFILE": "work", "AWS_REGION": "eu-central-1", "DEBUG": "1"]
+        #expect(plugin.pills(for: shell).map(\.text) == ["work", "debug"])
+        #expect(plugin.pills(for: shell).first?.help == "Profile work in eu-central-1")
+    }
+
     @Test func catalogOnlyTakesPlainPluginFiles() {
         func entry(_ id: String, _ file: String) -> PluginCatalog.Entry { .init(id: id, name: id, summary: "", symbol: nil, file: file) }
         #expect(PluginCatalog.isSafe(entry("npm", "plugins/npm.json")))

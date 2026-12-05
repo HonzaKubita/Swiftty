@@ -23,26 +23,15 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         didSet { relayoutGrid() }
     }
 
-    /// Row backdrops for command blocks, in viewport rows.
-    public var decorations: [RowDecoration] {
-        get { renderer?.decorations ?? [] }
-        set { renderer?.decorations = newValue; setNeedsDisplay(bounds) }
-    }
-
     /// When false, the host decides the grid size (see `setGrid`) instead of the view's bounds.
     public var sizesGridToBounds = true
 
-    /// When set, picks the viewport rows to draw for each frame (the live command block).
+    /// When set, picks the viewport rows to draw for each frame (the running command's block
+    /// shows only the rows the program has written so far).
     public var rowWindowProvider: ((TerminalFrame) -> Range<Int>?)?
 
     /// Inside a scroll view: wheel events go to it instead of scrolling the terminal.
     public var forwardsScrolling = false
-
-    /// Computes command-block backdrops for each frame that is drawn.
-    public var decorationProvider: ((TerminalFrame) -> [RowDecoration])?
-
-    /// Called after each frame is drawn (for overlays that track rows).
-    public var onFrameDrawn: ((TerminalFrame) -> Void)?
 
     /// Hide the terminal cursor (while the native prompt has the input).
     public var showsCursor = true { didSet { if showsCursor != oldValue { needsFullRedraw = true; setNeedsDisplay(bounds) } } }
@@ -145,15 +134,8 @@ public final class TerminalView: MTKView, MTKViewDelegate {
             ?? MTLClearColor(red: Double(frame.background.r) / 255, green: Double(frame.background.g) / 255,
                              blue: Double(frame.background.b) / 255, alpha: 1)
         renderer.drawsBackground = backgroundOverride == nil
-        if let decorationProvider { renderer.decorations = decorationProvider(frame) }
         renderer.rowWindow = rowWindowProvider?(frame)
         renderer.draw(frame: frame, in: self, clear: clear)
-        onFrameDrawn?(frame)
-    }
-
-    /// Point (in view coordinates, flipped) of a viewport row's top edge.
-    public func yForRow(_ row: Int) -> CGFloat {
-        contentInsets.top + (CGFloat(row) - scrollFraction) * cellSize.height
     }
 
     public override var isFlipped: Bool { true }

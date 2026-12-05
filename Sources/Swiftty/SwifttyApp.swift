@@ -283,6 +283,9 @@ struct SwifttyCommands: Commands {
             Button("Show Variables") { pane?.showingEnvironment.toggle() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(pane == nil)
+            Button("Show All of the Last Output") { pane?.viewing = pane?.lastFinished }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(pane?.lastFinished?.output.isEmpty != false)
             Button("Clear") { pane?.clearScreen() }
                 .keyboardShortcut("k")
                 .disabled(pane == nil)

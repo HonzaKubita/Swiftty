@@ -14,26 +14,6 @@ struct Instance {
     var radius: Float
 }
 
-/// A rounded backdrop the host wants behind a range of rows (command blocks).
-public struct RowDecoration: Sendable, Equatable {
-    public var firstRow: Int
-    public var lastRow: Int
-    public var fill: SIMD4<Float>
-    public var stroke: SIMD4<Float>?
-    /// A row drawn bold (the command line).
-    public var headerRow: Int?
-    /// Keep the card inside its rows at the top/bottom (a neighbour row has text).
-    public var tightTop = false
-    public var tightBottom = false
-    public init(firstRow: Int, lastRow: Int, fill: SIMD4<Float>, stroke: SIMD4<Float>? = nil, headerRow: Int? = nil) {
-        self.firstRow = firstRow
-        self.lastRow = lastRow
-        self.fill = fill
-        self.stroke = stroke
-        self.headerRow = headerRow
-    }
-}
-
 /// Draws a TerminalFrame with Metal: backgrounds, cursor, glyphs, decorations.
 @MainActor
 final class TerminalRenderer {
@@ -47,7 +27,6 @@ final class TerminalRenderer {
     var padding = SIMD2<Float>(0, 0)
     var drawsBackground = true
     var cursorFocused = true
-    var decorations: [RowDecoration] = []
     /// Sub-row scroll offset, in rows (0..<1): content moves up by this much.
     var scrollFraction: Float = 0
     /// Draw only these viewport rows, starting at the top (the live block).
@@ -139,30 +118,6 @@ final class TerminalRenderer {
             Instance(origin: SIMD2(x, y), size: SIMD2(w, h), uvOrigin: .zero, uvSize: .zero, color: c, kind: 0, radius: radius)
         }
 
-        // Command block backdrops: rounded cards that reach half a row into the gap around them.
-        var boldRows = Set<Int>()
-        let radius = Float(9 * m.scale)
-        for d in decorations where d.lastRow >= frame.firstRow && d.firstRow <= frame.rows {
-            let first = max(d.firstRow, scrollFraction == 0 ? 0 : frame.firstRow)
-            let last = min(d.lastRow, scrollFraction == 0 ? frame.rows - 1 : frame.rows)
-            if first > last { continue }
-            let loose = ch * 0.42, tight = Float(2 * m.scale)
-            let top = d.tightTop ? tight : loose
-            let bottom = d.tightBottom ? tight : loose
-            let y = padding.y + Float(first) * ch - top - shift
-            let h = Float(last - first + 1) * ch + top + bottom
-            let x = padding.x - Float(8 * m.scale)
-            let w = Float(frame.columns) * cw + Float(16 * m.scale)
-            bg.append(solid(x, y, w, h, d.fill, radius: radius))
-            if let stroke = d.stroke {
-                var ring = solid(x, y, w, h, stroke, radius: radius)
-                ring.kind = 3
-                ring.uvSize = SIMD2(Float(1.5 * m.scale), 0)
-                bg.append(ring)
-            }
-            if let hr = d.headerRow { boldRows.insert(hr) }
-        }
-
         let defaultBg = frame.background
         for (index, row) in frame.cells.enumerated() {
             let y = index + frame.firstRow
@@ -198,7 +153,7 @@ final class TerminalRenderer {
                 }
 
                 if !cell.isBlank, cell.flags & (1 << 5) == 0 {
-                    let key = GlyphAtlas.Key(codepoint: cell.codepoint, cluster: cell.cluster, bold: cell.flags & 1 != 0 || boldRows.contains(y), italic: cell.flags & 2 != 0, cells: cells)
+                    let key = GlyphAtlas.Key(codepoint: cell.codepoint, cluster: cell.cluster, bold: cell.flags & 1 != 0, italic: cell.flags & 2 != 0, cells: cells)
                     let e = atlas.entry(for: key)
                     if !e.isEmpty {
                         let pad = Float(atlas.pad)

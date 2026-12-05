@@ -4,17 +4,38 @@ import Testing
 
 @MainActor
 struct CaptureTests {
-    let A = "\u{1b}]133;A\u{07}", B = "\u{1b}]133;B\u{07}", C = "\u{1b}]133;C\u{07}"
-    func D(_ c: Int) -> String { "\u{1b}]133;D;\(c)\u{07}" }
-
-    @Test func capturesOutputAtCommandEnd() throws {
-        let t = try TerminalEngine(columns: 40, rows: 10)
-        var captured: [StyledText] = []
-        t.onSemanticPrompt = { e in if case .commandEnd = e { captured.append(t.captureFinishedOutput()) } }
-        t.write(Data("\(A)\(B)ls\r\n\(C)one \u{1b}[31mred\u{1b}[0m\r\ntwo\r\n\(D(0))\r\n\(A)\(B)".utf8))
-        let out = try #require(captured.first)
+    @Test func capturesEverythingTheProgramPrinted() throws {
+        let t = try TerminalEngine(columns: 40, rows: 4)
+        t.write(Data("one \u{1b}[31mred\u{1b}[0m\r\ntwo\r\n".utf8))
+        var out = t.captureOutput()
         #expect(out.plainText == "one red\ntwo")
         #expect(out.runs.contains { $0.text == "red" && $0.style.fg == .palette(1) })
+        // More lines than the screen has rows: the ones that scrolled away are still there.
+        t.write(Data((3...9).map { "line \($0)\r\n" }.joined().utf8))
+        out = t.captureOutput()
+        #expect(out.plainText.hasPrefix("one red\ntwo\nline 3\n") && out.plainText.hasSuffix("line 9"))
+        // A long line that wrapped comes back as one line.
+        let wide = try TerminalEngine(columns: 10, rows: 4)
+        wide.write(Data("abcdefghijklmnopqrstuvwxyz\r\nend".utf8))
+        #expect(wide.captureOutput().plainText == "abcdefghijklmnopqrstuvwxyz\nend")
+    }
+
+    @Test func keepsLongOutputAndCutsItByLines() throws {
+        let t = try TerminalEngine(columns: 20, rows: 5)
+        t.write(Data((1...5000).map { "\u{1b}[3\($0 % 7)m\($0)\u{1b}[0m\r\n" }.joined().utf8))
+        let out = t.captureOutput()
+        #expect(out.lineCount == 5000)
+        #expect(out.plainText.hasPrefix("1\n2\n") && out.plainText.hasSuffix("4999\n5000"))
+        let tail = out.lastLines(3)
+        #expect(tail.plainText == "4998\n4999\n5000")
+        #expect(tail.runs.first?.style.fg == .palette(UInt8(4998 % 7)))
+        #expect(out.lastLines(9999) == out)
+        #expect(StyledText().lineCount == 0)
+        // With a small limit, the oldest lines go and the newest stay.
+        let small = try TerminalEngine(columns: 20, rows: 5, scrollbackLines: 100)
+        small.write(Data((1...20000).map { "\($0)\r\n" }.joined().utf8))
+        let kept = small.captureOutput()
+        #expect(kept.lineCount < 5000 && kept.plainText.hasSuffix("20000"))
     }
 
     @Test func parsesSGR() {
@@ -28,11 +49,8 @@ struct CaptureTests {
 struct ColumnTests {
     @Test func keepsGapsBetweenColumns() throws {
         let t = try TerminalEngine(columns: 40, rows: 10)
-        var captured: StyledText?
-        t.onSemanticPrompt = { e in if case .commandEnd = e { captured = t.captureFinishedOutput() } }
-        t.write(Data("\u{1b}]133;A\u{07}\u{1b}]133;B\u{07}ls\r\n\u{1b}]133;C\u{07}bin\todin\r\ngo\u{1b}[20Gtools\r\n\u{1b}]133;D;0\u{07}\r\n".utf8))
-        let out = try #require(captured)
-        print("CAPTURED:", out.plainText.debugDescription)
+        t.write(Data("bin\todin\r\ngo\u{1b}[20Gtools\r\n".utf8))
+        let out = t.captureOutput()
         #expect(out.plainText == "bin     odin\ngo                 tools")
     }
 }

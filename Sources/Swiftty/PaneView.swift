@@ -37,6 +37,7 @@ struct PaneView: View {
             }
         }
         .environmentList(pane)
+        .outputViewer(pane)
         .background(Color(nsColor: .textBackgroundColor))
         .animation(.spring(duration: 0.35, bounce: 0.15), value: pane.usesNativePrompt)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; relayout() }
@@ -128,12 +129,27 @@ struct BlockCard: View {
                 if let shell = block.viaShell { ShellBadge(name: shell) }
                 BlockBadge(exitCode: block.exitCode, duration: block.duration)
             }
-            if !block.output.isEmpty {
-                OutputText(text: block.output)
+            if block.hiddenLines > 0 {
+                // A long output shows its end; all of it opens in the viewer.
+                Button {
+                    pane.viewing = block
+                } label: {
+                    Label("\(block.hiddenLines.formatted()) earlier lines · Show All", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+            }
+            if !block.preview.isEmpty {
+                OutputText(text: block.preview)
             }
         }
         .modifier(BlockCardStyle(failed: block.failed))
         .contextMenu {
+            if block.hiddenLines > 0 {
+                Button("Show All Output") { pane.viewing = block }
+                Divider()
+            }
             Button("Copy Command") { copy(block.command) }
             Button("Copy Output") { copy(block.output.plainText) }
             Button("Copy Command and Output") { copy(block.command + "\n" + block.output.plainText) }

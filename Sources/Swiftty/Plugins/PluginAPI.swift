@@ -70,8 +70,13 @@ struct ShellSnapshot: Sendable, Equatable {
     var isLocal = true
     /// Exit code of the last finished command.
     var lastExitCode: Int32?
+    /// The tab's variables (what programs started in it get as their environment).
+    var environment: [String: String] = [:]
     /// Probe output by key, trimmed.
     var values: [String: String] = [:]
+
+    /// The folders programs are looked for in.
+    var path: String? { environment["PATH"] }
 
     /// A probe's output, or nil when it printed nothing.
     subscript(key: String) -> String? {

@@ -50,6 +50,15 @@ type request struct {
 	Value  *string  `json:"value"`
 	Cwd    string   `json:"cwd"`
 	Lang   string   `json:"lang"`
+	Boot   *boot    `json:"boot"`
+}
+
+// boot is the environment a tab starts with: what the user's shell sets up at login.
+// The app keeps the last one per machine and hands it to new tabs, so they start at once.
+type boot struct {
+	Env       map[string]string `json:"env"`
+	Aliases   map[string]string `json:"aliases"`
+	Functions []string          `json:"functions"`
 }
 
 type note struct {
@@ -80,6 +89,7 @@ type message struct {
 	Env      map[string]string `json:"env,omitempty"`
 	LastExit *int              `json:"lastExit,omitempty"`
 	Code     *int              `json:"code,omitempty"`
+	Boot     *boot             `json:"boot,omitempty"`
 }
 
 type running struct {
@@ -97,6 +107,8 @@ type backend struct {
 	shell   Shell
 	bridge  bridge
 	current *running
+	// touched is set once the tab's folder or variables were changed by the user.
+	touched bool
 }
 
 func (b *backend) frame(kind byte, payload []byte) {
@@ -209,6 +221,7 @@ func (b *backend) handle(r request) {
 		b.mu.Unlock()
 	case "setenv":
 		b.mu.Lock()
+		b.touched = true
 		if r.Value == nil {
 			delete(b.shell.Env, r.Name)
 		} else if isName(r.Name) {
@@ -247,16 +260,55 @@ func (b *backend) start(r request) {
 	if b.bridge.name != "sh" || base["SHELL"] == "" {
 		base["SHELL"] = b.bridge.path
 	}
-	snap := b.bridge.startupSnapshot(base, home)
-
+	apply := func(env map[string]string, aliases map[string]string, functions map[string]bool) {
+		b.shell.Env, b.shell.Aliases, b.shell.Functions = env, aliases, functions
+	}
 	b.mu.Lock()
-	b.shell.Env, b.shell.Aliases, b.shell.Functions = snap.env, snap.aliases, snap.functions
 	b.shell.Cwd = home
 	if info, err := os.Stat(r.Cwd); r.Cwd != "" && err == nil && info.IsDir() {
 		b.shell.Cwd = r.Cwd
 	}
-	b.sendState()
-	b.send(message{Ev: "ready"})
+	early := r.Boot != nil && r.Boot.Env["PATH"] != ""
+	if early {
+		// The app has seen this machine's environment before: the tab is ready now.
+		functions := map[string]bool{}
+		for _, f := range r.Boot.Functions {
+			functions[f] = true
+		}
+		if r.Boot.Aliases == nil {
+			r.Boot.Aliases = map[string]string{}
+		}
+		apply(r.Boot.Env, r.Boot.Aliases, functions)
+		b.sendState()
+		b.send(message{Ev: "ready"})
+	}
+	b.mu.Unlock()
+
+	// Read it from the user's shell (again): startup files may have changed.
+	snap := b.bridge.startupSnapshot(base, home)
+	names := make([]string, 0, len(snap.functions))
+	for f := range snap.functions {
+		names = append(names, f)
+	}
+	sort.Strings(names)
+	fresh := &boot{Env: map[string]string{}, Aliases: map[string]string{}, Functions: names}
+	for k, v := range snap.env {
+		fresh.Env[k] = v
+	}
+	for k, v := range snap.aliases {
+		fresh.Aliases[k] = v
+	}
+
+	b.mu.Lock()
+	// Not over what the user has done in the tab meanwhile.
+	if !early || (!b.touched && b.current == nil) {
+		apply(snap.env, snap.aliases, snap.functions)
+		b.sendState()
+	}
+	b.send(message{Ev: "boot", Boot: fresh})
+	if !early {
+		b.send(message{Ev: "ready"})
+	}
 	b.mu.Unlock()
 }
 
@@ -265,6 +317,7 @@ func (b *backend) run(r request) message {
 	if b.current != nil {
 		return message{Result: "refused"}
 	}
+	b.touched = true
 	s := &b.shell
 	text := strings.TrimSpace(r.Text)
 	var p *Plan

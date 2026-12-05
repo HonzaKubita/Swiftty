@@ -8,7 +8,7 @@ struct DirectoryEntry: Sendable, Hashable {
 
 /// The file system of the machine a tab is on. Panes build one that asks their backend
 /// (see `PaneModel.files`); `local` reads this Mac's disk directly, for tests.
-struct ShellHost: Sendable {
+struct HostFiles: Sendable {
     /// Identifies the machine (for caches).
     var id: String
     var isLocal: Bool
@@ -18,7 +18,7 @@ struct ShellHost: Sendable {
     /// in one go (a remote one: one round trip instead of one per PATH folder).
     var names: (@Sendable (_ directories: [String]) async -> [String]?)?
 
-    static let local = ShellHost(id: "local", isLocal: true) { directory, prefix, limit in
+    static let local = HostFiles(id: "local", isLocal: true) { directory, prefix, limit in
         await Task.detached(priority: .userInitiated) { () -> [DirectoryEntry]? in
             let fm = FileManager.default
             let base = directory.isEmpty ? "/" : directory
@@ -45,7 +45,7 @@ enum PathCompleter {
         word.contains("/") || word.hasPrefix(".") || word.hasPrefix("~")
     }
 
-    static func complete(_ word: String, shell: ShellSnapshot, host: ShellHost,
+    static func complete(_ word: String, shell: ShellSnapshot, host: HostFiles,
                          directoriesOnly: Bool, limit: Int = 500) async -> [Completion] {
         // "src/ma" → folder "src/", name prefix "ma".
         let typedDir: String, prefix: String
@@ -91,7 +91,7 @@ enum PathCompleter {
 actor ExecutableIndex {
     private var cache: [String: (path: String, task: Task<[String], Never>)] = [:]
 
-    func names(path: String, host: ShellHost) async -> [String] {
+    func names(path: String, host: HostFiles) async -> [String] {
         if let hit = cache[host.id], hit.path == path { return await hit.task.value }
         let task = Task.detached(priority: .userInitiated) { () -> [String] in
             var seen = Set<String>()
@@ -113,34 +113,5 @@ actor ExecutableIndex {
         }
         cache[host.id] = (path, task)
         return await task.value
-    }
-}
-
-/// The user's login shell (its history file is the one Swiftty reads).
-enum LoginShell {
-    static var executable: String {
-        if let pw = getpwuid(getuid()), let shell = pw.pointee.pw_shell { return String(cString: shell) }
-        return ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-    }
-}
-
-enum Subprocess {
-    /// Run a program and return its standard output, or nil when it can't start or fails.
-    /// Blocks: call it off the main thread.
-    static func run(_ executable: String, _ arguments: [String], cwd: String? = nil,
-                    environment: [String: String]? = nil) -> String? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: executable)
-        p.arguments = arguments
-        if let cwd, FileManager.default.fileExists(atPath: cwd) { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-        if let environment { p.environment = environment }
-        let out = Pipe()
-        p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        p.standardInput = FileHandle.nullDevice
-        do { try p.run() } catch { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil
     }
 }

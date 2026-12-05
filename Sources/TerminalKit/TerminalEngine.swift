@@ -1,15 +1,6 @@
 import Foundation
 import GhosttyVt
 
-/// A step of a command, from OSC 133 marks in the output. (Swiftty writes these marks
-/// itself around each command it runs; a shell's integration would write the same.)
-public enum SemanticPromptEvent: Sendable, Equatable {
-    case promptStart
-    case inputStart
-    case outputStart(command: String)
-    case commandEnd(exitCode: Int32?)
-}
-
 public enum TerminalEngineError: Error, CustomStringConvertible {
     case ghostty(String, Int32)
     public var description: String {
@@ -63,19 +54,8 @@ public struct TerminalFrame: Sendable {
     public var cursor: FrameCursor
     public var dirtyRows: IndexSet
     public var fullRedraw: Bool
-    /// Per viewport row: 0 none, 1 a prompt starts here, 2 prompt continuation.
-    public var rowSemantic: [UInt8]
-    /// Per viewport row: true if the row holds command input (what the user typed).
-    public var rowHasInput: [Bool]
-    /// Per row: its identity across updates.
-    public var rowIds: [RowID]
     /// True when the viewport shows the newest output.
     public var atBottom: Bool
-}
-
-/// A row's identity that survives scrolling.
-public struct RowID: Sendable, Hashable {
-    public var a: UInt64, b: UInt64
 }
 
 public struct Scrollbar: Sendable, Equatable {
@@ -87,12 +67,14 @@ public struct Scrollbar: Sendable, Equatable {
 
 /// A libghostty-vt terminal: parses a program's output into a grid, and turns
 /// keys, pastes and the terminal's own replies into the bytes the program reads.
+///
+/// Swiftty makes one for every command it runs and reads the whole of it as text when
+/// the command ends, so an engine only ever holds one program's output.
 @MainActor
 public final class TerminalEngine {
     public private(set) var columns: Int
     public private(set) var rows: Int
 
-    public var onSemanticPrompt: ((SemanticPromptEvent) -> Void)?
     public var onTitleChanged: ((String) -> Void)?
     public var onBell: (() -> Void)?
     /// Bytes the terminal answers the program with (cursor position, colors, …).
@@ -112,13 +94,21 @@ public final class TerminalEngine {
         init(_ engine: TerminalEngine) { self.engine = engine }
     }
 
-    public init(columns: Int = 80, rows: Int = 24) throws {
+    /// How many lines of a program's output are kept once they scroll off the screen.
+    public static let defaultScrollbackLines = 50_000
+
+    public init(columns: Int = 80, rows: Int = 24, scrollbackLines: Int = TerminalEngine.defaultScrollbackLines) throws {
         self.columns = columns
         self.rows = rows
         var t: GhosttyTerminal?
         let r = ghostty_terminal_new(nil, &t, UInt16(columns), UInt16(rows))
         guard r == GHOSTTY_SUCCESS, let t else { throw TerminalEngineError.ghostty("terminal_new", r.rawValue) }
         terminal = t
+        // The library's own default keeps only about one page (a few hundred lines).
+        var lines = scrollbackLines
+        var bytes = 256 << 20
+        ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines)
+        ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &bytes)
         try setUpRenderState()
         installCallbacks()
     }
@@ -154,24 +144,6 @@ public final class TerminalEngine {
         if callbackBox == nil { callbackBox = Unmanaged.passRetained(CallbackBox(self)) }
         let userdata = callbackBox!.toOpaque()
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA, userdata)
-
-        let semantic: GhosttyTerminalSemanticPromptFn = { _, userdata, event in
-            guard let userdata, let event else { return }
-            let box = Unmanaged<TerminalEngine.CallbackBox>.fromOpaque(userdata).takeUnretainedValue()
-            let e = event.pointee
-            let mapped: SemanticPromptEvent?
-            switch e.kind {
-            case GHOSTTY_SEMANTIC_PROMPT_PROMPT_START:
-                mapped = e.prompt_kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY ? .promptStart : nil
-            case GHOSTTY_SEMANTIC_PROMPT_INPUT_START: mapped = .inputStart
-            case GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START: mapped = .outputStart(command: e.command.string)
-            case GHOSTTY_SEMANTIC_PROMPT_COMMAND_END: mapped = .commandEnd(exitCode: e.has_exit_code ? e.exit_code : nil)
-            default: mapped = nil
-            }
-            guard let mapped else { return }
-            MainActor.assumeIsolated { box.engine?.onSemanticPrompt?(mapped) }
-        }
-        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, unsafeBitCast(semantic, to: UnsafeRawPointer.self))
 
         let title: GhosttyTerminalTitleChangedFn = { terminal, userdata in
             guard let userdata, let terminal else { return }
@@ -277,12 +249,6 @@ public final class TerminalEngine {
         return ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_TITLE, &s) == GHOSTTY_SUCCESS ? s.string : ""
     }
 
-    public var pwd: String {
-        guard let terminal else { return "" }
-        var s = GhosttyString()
-        return ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_PWD, &s) == GHOSTTY_SUCCESS ? s.string : ""
-    }
-
     public var scrollbar: Scrollbar {
         let s = value(GHOSTTY_TERMINAL_DATA_SCROLLBAR, as: GhosttyTerminalScrollbar.self)
         return Scrollbar(total: Int(s?.total ?? 0), offset: Int(s?.offset ?? 0), visible: Int(s?.len ?? 0))
@@ -320,14 +286,6 @@ public final class TerminalEngine {
         ghostty_terminal_scroll_viewport(terminal, v)
     }
 
-    public func scroll(byPrompts delta: Int) {
-        guard let terminal else { return }
-        var v = GhosttyTerminalScrollViewport()
-        v.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT
-        v.value.delta_prompt = delta
-        ghostty_terminal_scroll_viewport(terminal, v)
-    }
-
     // MARK: Rendering
 
     /// Pull the current viewport into a frame. Returns nil when nothing changed.
@@ -359,9 +317,6 @@ public final class TerminalEngine {
         var cells: [[FrameCell]] = []
         cells.reserveCapacity(Int(rowCount))
         var dirtyRows = IndexSet()
-        var rowSemantic: [UInt8] = []
-        var rowHasInput: [Bool] = []
-        var rowIds: [RowID] = []
         var y = 0
         var cellsHandle: GhosttyRenderStateRowCells? = rowCells
         var utf8 = [UInt8](repeating: 0, count: 64)
@@ -374,16 +329,6 @@ public final class TerminalEngine {
             sel.size = MemoryLayout<GhosttyRenderStateRowSelection>.size
             let hasSel = ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS
 
-            var rawRow: GhosttyRow = 0
-            var semantic = GHOSTTY_ROW_SEMANTIC_NONE
-            if ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &rawRow) == GHOSTTY_SUCCESS {
-                ghostty_row_get(rawRow, GHOSTTY_ROW_DATA_SEMANTIC_PROMPT, &semantic)
-            }
-            rowSemantic.append(UInt8(truncatingIfNeeded: semantic.rawValue))
-            var rid = GhosttyRenderStateRowId()
-            ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_ID, &rid)
-            rowIds.append(RowID(a: rid.bits.0, b: rid.bits.1))
-            var hasInput = false
 
             ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cellsHandle)
             var row: [FrameCell] = []
@@ -424,11 +369,6 @@ public final class TerminalEngine {
 
                 var wide = GHOSTTY_CELL_WIDE_NARROW
                 ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide)
-                if !hasInput, n > 0 {
-                    var sem = GHOSTTY_CELL_SEMANTIC_OUTPUT
-                    ghostty_cell_get(raw, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &sem)
-                    hasInput = sem == GHOSTTY_CELL_SEMANTIC_INPUT
-                }
 
                 let selected = hasSel && x >= Int(sel.start_x) && x <= Int(sel.end_x)
                 row.append(FrameCell(
@@ -443,7 +383,6 @@ public final class TerminalEngine {
                 x += 1
             }
             cells.append(row)
-            rowHasInput.append(hasInput)
             var clean = false
             ghostty_render_state_row_set(rowIterator, GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY, &clean)
             y += 1
@@ -462,7 +401,6 @@ public final class TerminalEngine {
             columns: Int(cols), rows: Int(rowCount), firstRow: -Int(overscan.above), cells: cells,
             background: bgDefault, foreground: fgDefault, cursor: cursor,
             dirtyRows: dirtyRows, fullRedraw: dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL || force,
-            rowSemantic: rowSemantic, rowHasInput: rowHasInput, rowIds: rowIds,
             atBottom: overscan.below == 0)
     }
 }

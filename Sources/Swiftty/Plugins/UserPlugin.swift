@@ -43,11 +43,11 @@ struct UserPlugin: SwifttyPlugin {
         struct Pill: Decodable, Sendable {
             var id: String?
             var symbol: String?
-            /// "{probe}" is replaced by that probe's output (its first line).
+            /// "{probe}" is replaced by that probe's output (its first line), "{$NAME}" by a variable of the tab.
             var text: String
             var tint: String?
             var help: String?
-            /// Show the pill only when this probe printed something.
+            /// Show the pill only when this probe printed something ("$NAME": when that variable is set).
             var when: String?
         }
 
@@ -206,7 +206,7 @@ struct UserPlugin: SwifttyPlugin {
         let prefix = id + "."
         var out: [StatusPill] = []
         for (index, pill) in pillDefinitions.enumerated() {
-            if let when = pill.when, shell[Self.key(when, prefix: prefix)] == nil { continue }
+            if let when = pill.when, Self.value(when, shell: shell, prefix: prefix) == nil { continue }
             guard let text = Self.fill(pill.text, shell: shell, prefix: prefix), !text.isEmpty else { continue }
             out.append(StatusPill(id: prefix + (pill.id ?? "pill\(index)"), symbol: pill.symbol ?? symbol, text: text,
                                   tint: Self.tint(pill.tint), help: pill.help.flatMap { Self.fill($0, shell: shell, prefix: prefix) }))
@@ -214,7 +214,17 @@ struct UserPlugin: SwifttyPlugin {
         return out
     }
 
-    /// Replace each "{probe}" with the first line of its output; nil when one of them is empty.
+    /// What a name in a pill stands for: "$NAME" is one of the tab's variables, anything else
+    /// the first line a probe printed. Nil when there is nothing.
+    static func value(_ name: String, shell: ShellSnapshot, prefix: String) -> String? {
+        if name.hasPrefix("$") {
+            guard let value = shell.environment[String(name.dropFirst())], !value.isEmpty else { return nil }
+            return value
+        }
+        return shell.lines(key(name, prefix: prefix)).first
+    }
+
+    /// Replace each "{probe}" or "{$VARIABLE}" with its value; nil when one of them is empty.
     static func fill(_ template: String, shell: ShellSnapshot, prefix: String) -> String? {
         var out = ""
         var rest = template[...]
@@ -222,7 +232,7 @@ struct UserPlugin: SwifttyPlugin {
             out += rest[..<open]
             guard let close = rest[open...].firstIndex(of: "}") else { break }
             let name = String(rest[rest.index(after: open)..<close])
-            guard let value = shell.lines(key(name, prefix: prefix)).first else { return nil }
+            guard let value = value(name, shell: shell, prefix: prefix) else { return nil }
             out += value
             rest = rest[rest.index(after: close)...]
         }

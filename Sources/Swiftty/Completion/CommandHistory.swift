@@ -23,9 +23,8 @@ final class CommandHistory {
         let home = NSHomeDirectory()
         let env = ProcessInfo.processInfo.environment
         let candidates = [env["HISTFILE"], (env["ZDOTDIR"] ?? home) + "/.zsh_history", home + "/.bash_history"]
-        let bashFirst = LoginShell.executable.hasSuffix("/bash")
-        let ordered = bashFirst ? candidates.reversed() : candidates
-        guard let data = ordered.lazy.compactMap({ $0 }).compactMap({ FileManager.default.contents(atPath: $0) }).first
+        // zsh's history when there is one (it is where a Mac's commands have gone so far), else bash's.
+        guard let data = candidates.lazy.compactMap({ $0 }).compactMap({ FileManager.default.contents(atPath: $0) }).first
         else { return [] }
         return parse(data)
     }

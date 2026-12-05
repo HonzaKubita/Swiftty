@@ -72,6 +72,30 @@ struct BackendTests {
         await listener.wait { listener.closed }
     }
 
+    @Test func aSecondTabStartsFromWhatTheFirstLearned() async throws {
+        // The first backend reads the user's shell and says what it found.
+        let (first, heard) = try start(cwd: "/")
+        await heard.wait { heard.messages.contains { $0.ev == "boot" } }
+        let boot = try #require(heard.messages.first { $0.ev == "boot" }?.boot)
+        #expect(boot.env["PATH"]?.isEmpty == false)
+        first.close()
+
+        // Given that, the next one is ready before it has read anything itself, and still
+        // reads the shell again afterwards.
+        let binary = try #require(Backend.binary(for: Backend.localPlatform))
+        let listener = Listener()
+        let second = try BackendConnection(executable: binary.path) { listener.heard($0) }
+        var marked = boot
+        marked.env["SWIFTTY_TEST_MARK"] = "from the app"
+        second.send(BackendRequest(op: "init", cwd: "/", boot: marked))
+        await listener.wait { listener.messages.contains { $0.ev == "ready" } }
+        #expect(listener.messages.first { $0.ev == "state" }?.env?["SWIFTTY_TEST_MARK"] == "from the app")
+        #expect(!listener.messages.contains { $0.ev == "boot" })
+        await listener.wait { listener.messages.contains { $0.ev == "boot" } }
+        #expect(listener.messages.last { $0.ev == "state" }?.env?["SWIFTTY_TEST_MARK"] == nil)
+        second.close()
+    }
+
     @Test func typedInputReachesTheProgram() async throws {
         let (backend, listener) = try start(cwd: "/")
         await listener.wait { listener.messages.contains { $0.ev == "ready" } }

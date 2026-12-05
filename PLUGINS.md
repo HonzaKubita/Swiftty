@@ -230,17 +230,23 @@ Rules:
 Probes run in order in that one `sh`, so a later one can reuse a variable an earlier one set
 (prefix such variables with `_swiftty_`).
 
+Not everything needs a probe. The tab's variables are in the snapshot already (`shell.environment`), so a
+pill for `$CONDA_DEFAULT_ENV` or `$AWS_PROFILE` reads it there; in a JSON plugin, write `{$AWS_PROFILE}` in
+a pill's `text` or `help`, or `"when": "$AWS_PROFILE"`. Use a probe when something has to be worked out:
+read from a file, trimmed, listed.
+
 Read the output back from a `ShellSnapshot`:
 
 ```swift
 shell["git.head"]          // String?, nil when the probe printed nothing
 shell.lines("git.refs")    // [String], one per non-empty line
 shell.cwd, shell.home, shell.isLocal, shell.lastExitCode
+shell.environment["VIRTUAL_ENV"]   // the tab's variables, no probe needed
 shell.abbreviated(path)    // "/Users/me/x" → "~/x"
 ```
 
 Probes are the only way a plugin learns about the shell, which is why plugins work unchanged on servers: the
-backend there runs them and sends back what they printed (see [`ShellReport.swift`](Sources/Swiftty/Plugins/ShellReport.swift)).
+backend there runs them and sends back what they printed (see [`ProbeScript.swift`](Sources/Swiftty/Plugins/ProbeScript.swift)).
 
 ### Status pills
 

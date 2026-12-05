@@ -35,6 +35,35 @@ public struct StyledText: Sendable, Hashable {
     public init(runs: [Run] = []) { self.runs = runs }
 
     public var plainText: String { runs.map(\.text).joined() }
+
+    /// How many lines the text has.
+    public var lineCount: Int {
+        guard !runs.isEmpty else { return 0 }
+        return runs.reduce(1) { $0 + $1.text.utf8.reduce(0) { $1 == 0x0A ? $0 + 1 : $0 } }
+    }
+
+    /// The last `count` lines, styles kept.
+    public func lastLines(_ count: Int) -> StyledText {
+        var kept: [Run] = []
+        var newlines = 0
+        for run in runs.reversed() {
+            var cut: String.Index?
+            var index = run.text.endIndex
+            while index > run.text.startIndex {
+                index = run.text.index(before: index)
+                if run.text[index] == "\n" {
+                    newlines += 1
+                    if newlines == count { cut = run.text.index(after: index); break }
+                }
+            }
+            if let cut {
+                if cut < run.text.endIndex { kept.append(Run(text: String(run.text[cut...]), style: run.style)) }
+                break
+            }
+            kept.append(run)
+        }
+        return StyledText(runs: kept.reversed())
+    }
     public var isEmpty: Bool { runs.allSatisfy { $0.text.allSatisfy(\.isWhitespace) } }
 
     /// Parse VT output (text, newlines and SGR) into styled runs. Other
@@ -195,48 +224,13 @@ extension TerminalEngine {
         return String(decoding: UnsafeBufferPointer(start: ptr, count: len), as: UTF8.self)
     }
 
-    /// The output of the command whose output contains the given screen point.
-    private func outputSelection(screenRow y: Int) -> GhosttySelection? {
-        guard let terminal, var ref = gridRef(tag: GHOSTTY_POINT_TAG_SCREEN, x: 0, y: y) else { return nil }
-        var sel = GhosttySelection()
-        return ghostty_terminal_select_output(terminal, &ref, &sel) == GHOSTTY_SUCCESS ? sel : nil
+    /// Everything the program printed, scrollback included, as styled text: lines unwrapped,
+    /// trailing blanks trimmed. (A full-screen program's alternate screen isn't part of it.)
+    public func captureOutput() -> StyledText {
+        guard let vt = format(nil, vt: true) else { return StyledText() }
+        return StyledText.parse(vt: vt)
     }
 
-    private func rowSelection(screenRows rows: ClosedRange<Int>) -> GhosttySelection? {
-        guard let start = gridRef(tag: GHOSTTY_POINT_TAG_SCREEN, x: 0, y: rows.lowerBound),
-              let end = gridRef(tag: GHOSTTY_POINT_TAG_SCREEN, x: max(columns - 1, 0), y: rows.upperBound) else { return nil }
-        var sel = GhosttySelection()
-        sel.start = start
-        sel.end = end
-        return sel
-    }
-
-    private func semantic(screenRow y: Int) -> UInt8 {
-        guard var ref = gridRef(tag: GHOSTTY_POINT_TAG_SCREEN, x: 0, y: y) else { return 0 }
-        var row: GhosttyRow = 0
-        guard ghostty_grid_ref_row(&ref, &row) == GHOSTTY_SUCCESS else { return 0 }
-        var s = GHOSTTY_ROW_SEMANTIC_NONE
-        ghostty_row_get(row, GHOSTTY_ROW_DATA_SEMANTIC_PROMPT, &s)
-        return UInt8(truncatingIfNeeded: s.rawValue)
-    }
-
-    var totalRows: Int { Int(value(GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, as: Int.self) ?? 0) }
-
-    /// The cursor's row in screen coordinates (scrollback + active area).
-    var cursorScreenRow: Int {
-        let active = Int(value(GHOSTTY_TERMINAL_DATA_CURSOR_Y, as: UInt16.self) ?? 0)
-        return max(0, totalRows - rows) + active
-    }
-
-    /// Output of the command that just finished (the cursor sits right after it).
-    public func captureFinishedOutput() -> StyledText {
-        let y = cursorScreenRow
-        // The output ends on the cursor row (no trailing newline) or the row above it.
-        for row in [y, y - 1] where row >= 0 {
-            if let sel = outputSelection(screenRow: row), let vt = format(sel, vt: true) {
-                return StyledText.parse(vt: vt)
-            }
-        }
-        return StyledText()
-    }
+    /// How many rows the terminal holds, scrollback included.
+    public var totalRows: Int { Int(value(GHOSTTY_TERMINAL_DATA_TOTAL_ROWS, as: Int.self) ?? 0) }
 }

@@ -9,7 +9,6 @@ struct CondaPlugin: SwifttyPlugin {
     let symbol = "shippingbox"
 
     let probes = [
-        ShellProbe("conda.env", #"printf %s "$CONDA_DEFAULT_ENV""#),
         // Conda keeps a list of every environment's folder here; reading it is instant
         // (`conda env list` takes a second). Then the folders micromamba uses.
         ShellProbe("conda.envs", #"""
@@ -19,7 +18,8 @@ struct CondaPlugin: SwifttyPlugin {
     ]
 
     func pills(for shell: ShellSnapshot) -> [StatusPill] {
-        guard let env = shell["conda.env"] else { return [] }
+        // The active environment is a variable of the tab: no probe needed to see it.
+        guard let env = shell.environment["CONDA_DEFAULT_ENV"], !env.isEmpty else { return [] }
         // An environment activated by path reports the whole path.
         let name = env.contains("/") ? (env as NSString).lastPathComponent : env
         return [StatusPill(id: "conda.env", symbol: "shippingbox", text: name, tint: .green,
