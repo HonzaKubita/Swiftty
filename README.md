@@ -47,8 +47,8 @@
 
 ## Install
 
-1. Download the zip from the [latest release](https://github.com/HonzaKubita/Swiftty/releases/latest) and unzip it.
-2. Move **Swiftty** to your Applications folder and open it.
+1. Download the disk image from [swiftty.sh](https://swiftty.sh) or the [latest release](https://github.com/HonzaKubita/Swiftty/releases/latest) and open it.
+2. Drag **Swiftty** to Applications and open it.
 
 Releases are signed and notarized by Apple, so they open without warnings. Nothing else needs installing.
 

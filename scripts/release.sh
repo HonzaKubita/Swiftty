@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds Swiftty.app (with its Go backend), signs it with Developer ID, has Apple notarize it, staples
-# the ticket, signs the update for Sparkle, writes appcast.xml, and publishes a
-# GitHub release with both.
+# the ticket, packs the installer disk image, signs the zip update for Sparkle,
+# writes appcast.xml, and publishes a GitHub release with all three.
 #
 # Signing and notarization use the Apple ID signed into Xcode (Settings › Accounts),
 # so no passwords are needed here. The Sparkle update key lives in your login
@@ -21,7 +21,8 @@ OUT="$ROOT/build/release"
 ARCHIVE="$OUT/Swiftty.xcarchive"
 APP="$OUT/notarized/Swiftty.app"
 DIST="$ROOT/dist"
-ZIP="$DIST/Swiftty-$VERSION.zip"
+ZIP="$DIST/Swiftty-$VERSION.zip"   # what Sparkle updates from
+DMG="$DIST/Swiftty-$VERSION.dmg"   # what people download
 SPARKLE_BIN="$ROOT/.build/artifacts/sparkle/Sparkle/bin"
 
 rm -rf "$OUT"
@@ -104,6 +105,7 @@ codesign --verify --strict --deep "$APP"
 echo "› Packaging"
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
+"$ROOT/scripts/make-dmg.sh" "$APP" "$DMG"
 
 echo "› Signing the update for Sparkle"
 SIGNATURE_ATTRS=$("$SPARKLE_BIN/sign_update" "$ZIP")   # sparkle:edSignature="…" length="…"
@@ -127,9 +129,9 @@ cat > "$DIST/appcast.xml" <<EOF
 </rss>
 EOF
 
-echo "› Built $ZIP and $DIST/appcast.xml"
+echo "› Built $DMG, $ZIP and $DIST/appcast.xml"
 if [ "${PUBLISH:-1}" = "1" ]; then
     NOTES="${NOTES:-Swiftty $VERSION}"
-    gh release create "v$VERSION" "$ZIP" "$DIST/appcast.xml" --repo "$REPO" --title "Swiftty $VERSION" --notes "$NOTES"
+    gh release create "v$VERSION" "$DMG" "$ZIP" "$DIST/appcast.xml" --repo "$REPO" --title "Swiftty $VERSION" --notes "$NOTES"
     echo "› Published https://github.com/$REPO/releases/tag/v$VERSION"
 fi
