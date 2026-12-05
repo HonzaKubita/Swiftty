@@ -19,14 +19,53 @@ private let host = HostFiles(id: "test", isLocal: true) { directory, prefix, _ i
     files[directory]?.filter { $0.name.lowercased().hasPrefix(prefix.lowercased()) }
 }
 
-private func shell(_ values: [String: String] = [:]) -> ShellSnapshot {
-    ShellSnapshot(cwd: "/work", home: "/home/me", isLocal: true, lastExitCode: nil,
-                  environment: ["PATH": "/bin"], values: values)
+/// An open tab whose machine answers from what the test says: what `git <subcommand>`
+/// prints, what files hold, which folders a folder has.
+@MainActor
+func testTab(git: [String: String] = [:], files texts: [String: String] = [:], folders: [String: [String]] = [:]) -> PluginTab {
+    let shell = ShellSnapshot(cwd: "/work", home: "/home/me", isLocal: true, lastExitCode: nil, environment: ["PATH": "/bin"])
+    let tab = PluginTab(snapshot: shell, hostName: "test", machine: PluginTab.Machine(
+        run: { arguments, _, _ in
+            guard arguments.first == "git", arguments.count > 1, let out = git[arguments[1]] else { return .init(code: 1, out: "") }
+            return .init(code: 0, out: out)
+        },
+        read: { texts[$0] },
+        list: { folder in folders[folder]?.map { DirectoryEntry(name: $0, isDirectory: true) } }))
+    tab.open()
+    return tab
 }
 
-private func complete(_ text: String, _ values: [String: String] = [:]) async -> [Completion] {
-    let engine = CompletionEngine(specs: PluginRegistry.builtins.flatMap(\.commands))
-    return await engine.completions(text: text, caret: (text as NSString).length, shell: shell(values), host: host).items
+/// A plugin from the swiftty-plugins repository, which is expected next to this one.
+@MainActor
+func repositoryPlugin(_ id: String) throws -> PluginScript {
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("swiftty-plugins/plugins/\(id).js")
+    try #require(FileManager.default.fileExists(atPath: file.path), "check out swiftty-plugins next to Swiftty")
+    return try PluginScript(contentsOf: file)
+}
+
+/// The plugins a new install starts with, switched on.
+@MainActor
+func defaultPlugins() throws -> [PluginScript] {
+    let plugins = try ["core", "git", "conda"].map(repositoryPlugin)
+    plugins.forEach { $0.activate() }
+    return plugins
+}
+
+/// What plugins show in a tab once it waits for a command, in their order.
+@MainActor
+func pillsAtPrompt(_ plugins: [PluginScript], _ tab: PluginTab) async -> [StatusPill] {
+    for plugin in plugins { await plugin.dispatch(.prompt, to: tab) }
+    return plugins.sorted { $0.order < $1.order }.flatMap { tab.pills(of: $0.id) }
+}
+
+@MainActor
+private func complete(_ text: String, on tab: PluginTab? = nil) async throws -> [Completion] {
+    let tab = tab ?? testTab()
+    let plugins = try defaultPlugins()
+    _ = await pillsAtPrompt(plugins, tab)   // the plugins look at the tab first, as after a command
+    let engine = CompletionEngine(specs: plugins.flatMap(\.commands))
+    return await engine.completions(text: text, caret: (text as NSString).length, shell: tab.snapshot, host: host).items
 }
 
 @Suite struct CommandLineTests {
@@ -79,141 +118,118 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
     }
 }
 
-@Suite struct CompletionEngineTests {
-    @Test func commandNamesComeFromPath() async {
-        let items = await complete("ls")
+@MainActor @Suite struct CompletionEngineTests {
+    @Test func commandNamesComeFromPath() async throws {
+        let items = try await complete("ls")
         #expect(items.map(\.display) == ["ls", "lsof"])   // "notes" isn't executable
         #expect(items.first?.replacement == "ls ")
     }
 
-    @Test func pluginCommandsAreOffered() async {
-        let items = await complete("con")
+    @Test func pluginCommandsAreOffered() async throws {
+        let items = try await complete("con")
         #expect(items.contains { $0.display == "conda" && $0.detail != nil })
     }
 
-    @Test func cdListsOnlyFolders() async {
-        let items = await complete("cd ")
+    @Test func cdListsOnlyFolders() async throws {
+        let items = try await complete("cd ")
         #expect(items.map(\.display) == ["My Folder/", "src/"])
         #expect(items.first?.replacement == #"My\ Folder/"#)
     }
 
-    @Test func pathsAfterAnEscapedFolder() async {
-        let items = await complete(#"cat My\ Folder/"#)
+    @Test func pathsAfterAnEscapedFolder() async throws {
+        let items = try await complete(#"cat My\ Folder/"#)
         #expect(items.map(\.replacement) == [#"My\ Folder/a\ \(1\).txt "#])
     }
 
-    @Test func pathsIgnoreCaseAndHideDotfiles() async {
-        #expect(await complete("cat read").map(\.display) == ["readme.txt", "README.md"])
-        #expect(await complete("cat .").map(\.display) == [".hidden"])
+    @Test func pathsIgnoreCaseAndHideDotfiles() async throws {
+        #expect(try await complete("cat read").map(\.display) == ["readme.txt", "README.md"])
+        #expect(try await complete("cat .").map(\.display) == [".hidden"])
     }
 
-    @Test func tildeUsesTheShellsHome() async {
-        let items = await complete("cd ~/pro")
+    @Test func tildeUsesTheShellsHome() async throws {
+        let items = try await complete("cd ~/pro")
         #expect(items.map(\.replacement) == ["~/projects/"])
     }
 
-    @Test func unknownCommandsCompleteFiles() async {
-        #expect(await complete("frobnicate s").map(\.display) == ["src/"])
+    @Test func unknownCommandsCompleteFiles() async throws {
+        #expect(try await complete("frobnicate s").map(\.display) == ["src/"])
     }
 
-    @Test func gitSubcommands() async {
-        let items = await complete("git sw")
+    @Test func gitSubcommands() async throws {
+        let items = try await complete("git sw")
         #expect(items.map(\.display) == ["switch"])
         #expect(items.first?.kind == .subcommand)
     }
 
-    @Test func gitBranches() async {
+    @Test func gitBranches() async throws {
         let refs = "refs/heads/main\nrefs/heads/feature/login\nrefs/remotes/origin/HEAD\nrefs/remotes/origin/main"
-        let state = ["git.head": "main", "git.refs": refs]
-        #expect(await complete("git switch ", state).map(\.display) == ["main", "feature/login", "origin/main"])
-        #expect(await complete("git switch log", state).map(\.display) == ["feature/login"])   // substring match
-        #expect(await complete("git push ", state).map(\.display) == ["origin", "main", "feature/login"])
-        #expect(await complete("git branch -d ", state).map(\.display) == ["main", "feature/login"])
-        #expect(await complete("sudo git -C /tmp merge ma", state).map(\.display) == ["main", "origin/main"])
+        let state = testTab(git: ["symbolic-ref": "main\n", "for-each-ref": refs + "\n"])
+        #expect(try await complete("git switch ", on: state).map(\.display) == ["main", "feature/login", "origin/main"])
+        #expect(try await complete("git switch log", on: state).map(\.display) == ["feature/login"])   // substring match
+        #expect(try await complete("git push ", on: state).map(\.display) == ["origin", "main", "feature/login"])
+        #expect(try await complete("git branch -d ", on: state).map(\.display) == ["main", "feature/login"])
+        #expect(try await complete("sudo git -C /tmp merge ma", on: state).map(\.display) == ["main", "origin/main"])
     }
 
-    @Test func gitOptions() async {
-        let items = await complete("git commit --a")
+    @Test func gitOptions() async throws {
+        let items = try await complete("git commit --a")
         #expect(items.map(\.display) == ["--all", "--amend"])
     }
 
-    @Test func condaEnvironments() async {
-        let state = ["conda.envs": "\n/opt/miniforge3\n/opt/miniforge3/envs/robot\n/Users/me/micromamba/envs/data\n"]
-        #expect(await complete("conda activate ", state).map(\.display) == ["base", "robot", "data"])
-        #expect(await complete("mamba install -n ro", state).map(\.display) == ["robot"])
-        #expect(await complete("conda env remove --name d", state).map(\.display) == ["data"])
-        #expect(await complete("conda deactivate ", state).isEmpty)
-        #expect(await complete("conda act", state).map(\.display) == ["activate"])
+    @Test func condaEnvironments() async throws {
+        let state = testTab(files: ["~/.conda/environments.txt": "\n/opt/miniforge3\n/opt/miniforge3/envs/robot\n"],
+                            folders: ["/home/me/micromamba/envs": ["data"]])
+        #expect(try await complete("conda activate ", on: state).map(\.display) == ["base", "robot", "data"])
+        #expect(try await complete("mamba install -n ro", on: state).map(\.display) == ["robot"])
+        #expect(try await complete("conda env remove --name d", on: state).map(\.display) == ["data"])
+        #expect(try await complete("conda deactivate ", on: state).isEmpty)
+        #expect(try await complete("conda act", on: state).map(\.display) == ["activate"])
     }
 }
 
-@Suite struct PillTests {
-    @Test func gitAndCondaPills() {
-        let plugins: [any SwifttyPlugin] = [CorePlugin(), GitPlugin(), CondaPlugin()]
-        var s = shell(["git.head": "main"])
-        s.environment["CONDA_DEFAULT_ENV"] = "robot"
-        s.cwd = "/home/me/projects"
-        s.lastExitCode = 2
-        let pills = plugins.flatMap { $0.pills(for: s) }
+@MainActor @Suite struct PillTests {
+    @Test func gitAndCondaPills() async throws {
+        let plugins = try defaultPlugins()
+        var tab = testTab(git: ["symbolic-ref": "main\n", "for-each-ref": ""])
+        tab.snapshot.environment["CONDA_DEFAULT_ENV"] = "robot"
+        tab.snapshot.cwd = "/home/me/projects"
+        tab.snapshot.lastExitCode = 2
+        let pills = await pillsAtPrompt(plugins, tab)
         #expect(pills.map(\.text) == ["~/projects", "exit 2", "main", "robot"])
+        #expect(pills.map(\.id) == ["core.cwd", "core.exit", "git.head", "conda.env"])
+        #expect(pills.map(\.shrinks) == [true, false, false, false])
 
-        s.values = ["git.head": "detached:4ebafeb"]
-        s.environment["CONDA_DEFAULT_ENV"] = "/opt/envs/thing"
-        s.lastExitCode = 0
-        #expect(plugins.flatMap { $0.pills(for: s) }.map(\.text) == ["~/projects", "4ebafeb", "thing"])
+        // No branch checked out: the commit.
+        tab = testTab(git: ["rev-parse": "4ebafeb\n", "for-each-ref": ""])
+        tab.snapshot.cwd = "/home/me/projects"
+        tab.snapshot.environment["CONDA_DEFAULT_ENV"] = "/opt/envs/thing"
+        tab.snapshot.lastExitCode = 0
+        #expect(await pillsAtPrompt(plugins, tab).map(\.text) == ["~/projects", "4ebafeb", "thing"])
 
-        s.values = [:]
-        s.environment = [:]
-        #expect(plugins.flatMap { $0.pills(for: s) }.map(\.id) == ["core.cwd"])
+        tab = testTab()
+        tab.snapshot.environment = [:]
+        #expect(await pillsAtPrompt(plugins, tab).map(\.id) == ["core.cwd"])
     }
 
-    @Test func probeKeysAreUniqueAndNamespaced() {
-        var seen = Set<String>()
-        for plugin in PluginRegistry.builtins {
-            for probe in plugin.probes {
-                #expect(probe.key.hasPrefix(plugin.id + "."))
-                #expect(seen.insert(probe.key).inserted)
-            }
-        }
-    }
-}
-
-@Suite struct ShellReportTests {
-    static let probes = [
-        ShellProbe("t.plain", "printf %s 'hello world'"),
-        ShellProbe("t.lines", "printf 'a\\nb\\n'"),
-        ShellProbe("t.empty", "true"),
-        ShellProbe("t.fails", "echo oops >&2; return 3"),
-        ShellProbe("t.shared", #"_x=1; printf %s "$PWD""#),
-        ShellProbe("t.sees", #"printf %s "$_x""#),
-    ]
-
-    @Test(arguments: ["/bin/sh", "/bin/zsh", "/bin/bash"])
-    func probesReport(shell: String) throws {
-        let out = try #require(Subprocess.run(shell, ["-c", ProbeScript.script(probes: Self.probes)], cwd: "/usr"))
-        #expect(ProbeScript.decode(Data(out.utf8)) == [
-            "t.plain": "hello world", "t.lines": "a\nb", "t.empty": "", "t.fails": "",
-            "t.shared": "/usr", "t.sees": "1",
-        ])
-    }
-
-    @Test func realPluginsReportInARepository() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swiftty-test-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        _ = Subprocess.run("/bin/sh", ["-c", "git init -q -b trunk && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m x && git branch other"], cwd: dir.path)
-        let probes = PluginRegistry.builtins.flatMap(\.probes)
-        var values = await ProbeScript.runLocally(probes: probes, cwd: dir.path)
-        #expect(values["git.head"] == "trunk")
-        #expect(values["git.refs"] == "refs/heads/other\nrefs/heads/trunk")
-
-        _ = Subprocess.run("/bin/sh", ["-c", "git switch -q other"], cwd: dir.path)
-        values = await ProbeScript.runLocally(probes: probes, cwd: dir.path)
-        #expect(values["git.head"] == "other")
-
-        values = await ProbeScript.runLocally(probes: probes, cwd: "/")
-        #expect(values["git.head"] == "")
-        #expect(values["git.refs"] == "")
+    @Test func aTabsPillsFollowItsEvents() async throws {
+        let plugins = try defaultPlugins()
+        let tab = testTab(git: ["symbolic-ref": "main\n", "for-each-ref": ""])
+        var shown: [[String]] = []
+        tab.onPills = { shown.append($0.map(\.text)) }
+        tab.keepPills(of: plugins.map(\.id))
+        _ = await pillsAtPrompt(plugins, tab)
+        #expect(shown.last == ["/work", "main"])
+        // Changing folder moves the folder pill at once; activating an environment adds its pill.
+        tab.snapshot.cwd = "/home/me"
+        for plugin in plugins { await plugin.dispatch(.directoryChanged(from: "/work"), to: tab) }
+        #expect(shown.last == ["~", "main"])
+        tab.snapshot.environment["CONDA_DEFAULT_ENV"] = "robot"
+        for plugin in plugins { await plugin.dispatch(.environmentChanged, to: tab) }
+        #expect(shown.last == ["~", "main", "robot"])
+        // A plugin that is switched off shows nothing more and hears nothing.
+        plugins[1].deactivate()
+        tab.keepPills(of: ["core", "conda"])
+        #expect(shown.last == ["~", "robot"] && !plugins[1].listens(to: .prompt))
     }
 
     @Test func historyFormats() {
@@ -224,69 +240,200 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
     }
 }
 
-@Suite struct UserPluginTests {
+@MainActor @Suite struct PluginScriptTests {
     @Test func exampleLoadsAndWorks() async throws {
-        let plugin = try UserPlugin(json: Data(UserPlugin.example.utf8))
-        #expect(plugin.id == "npm")
-        #expect(plugin.probes.map(\.key) == ["npm.name", "npm.scripts"])
+        let plugin = try PluginScript(source: PluginRegistry.example)
+        #expect(plugin.id == "example" && plugin.order == 100)
+        plugin.activate()
 
-        // Its probes really work, in a folder with a package.json.
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swiftty-npm-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        try Data(#"{\#n  "name": "my-app",\#n  "scripts": {\#n    "build": "tsc",\#n    "test": "jest"\#n  }\#n}\#n"#.utf8)
-            .write(to: dir.appendingPathComponent("package.json"))
-        let values = await ProbeScript.runLocally(probes: plugin.probes, cwd: dir.path)
-        #expect(values["npm.name"] == "my-app")
-        #expect(values["npm.scripts"] == "build\ntest")
-
-        let shell = ShellSnapshot(cwd: dir.path, home: nil, isLocal: true, lastExitCode: nil, values: values)
-        #expect(plugin.pills(for: shell).map(\.text) == ["my-app"])
-        #expect(plugin.pills(for: ShellSnapshot()).isEmpty)
-
+        let package = #"{ "name": "my-app", "scripts": { "build": "tsc", "test": "jest" } }"#
+        let tab = testTab(files: ["package.json": package])
+        #expect(await pillsAtPrompt([plugin], tab).map(\.text) == ["my-app"])
         let engine = CompletionEngine(specs: plugin.commands)
-        func complete(_ text: String) async -> [String] {
-            await engine.completions(text: text, caret: (text as NSString).length, shell: shell, host: .local).items.map(\.display)
+        func complete(_ text: String) async -> [Completion] {
+            await engine.completions(text: text, caret: (text as NSString).length, shell: tab.snapshot, host: .local).items
         }
-        #expect(await complete("npm run ") == ["build", "test"])
-        #expect(await complete("npm i") == ["install", "init"])
-        #expect(await complete("npm install -") == ["-D", "--save-dev"])
+        // Its completions come from what it kept on the tab, with what each script runs beside it.
+        #expect(await complete("npm run ").map(\.display) == ["build", "test"])
+        #expect(await complete("npm run ").map(\.detail) == ["tsc", "jest"])
+        #expect(await complete("npm i").map(\.display) == ["install"])
+        #expect(await complete("npm install -").map(\.display) == ["-D", "--save-dev"])
+        // Outside a project it has nothing to say.
+        #expect(await pillsAtPrompt([plugin], testTab()).isEmpty)
+    }
+
+    @Test func aPluginHearsWhatHappensInATab() async throws {
+        let plugin = try PluginScript(source: #"""
+        swiftty.plugin({ id: "log", activate() {
+          const note = (tab, text) => { tab.heard = [...(tab.heard || []), text]; tab.setPills([{ text: tab.heard.join(" ") }]); };
+          swiftty.on("tabOpened", tab => note(tab, "opened"));
+          swiftty.on("commandStarted", (tab, { command }) => note(tab, "start:" + command));
+          swiftty.on("commandFinished", (tab, { command, exitCode, seconds }) => note(tab, `end:${command}:${exitCode}:${seconds}`));
+          swiftty.on("directoryChanged", (tab, { from }) => note(tab, `${from}>${tab.cwd}`));
+          const off = swiftty.on("prompt", tab => { note(tab, "prompt"); off(); });
+        } });
+        """#)
+        // Nothing is heard before it is switched on.
+        let tab = testTab()
+        await plugin.dispatch(.prompt, to: tab)
+        #expect(tab.pills(of: "log").isEmpty && !plugin.listens(to: .prompt))
+        plugin.activate()
+        #expect(plugin.listens(to: .prompt) && !plugin.listens(to: .environmentChanged))
+        await plugin.dispatch(.tabOpened, to: tab)
+        await plugin.dispatch(.prompt, to: tab)
+        await plugin.dispatch(.commandStarted(command: "make"), to: tab)
+        tab.snapshot.cwd = "/tmp"
+        await plugin.dispatch(.directoryChanged(from: "/work"), to: tab)
+        await plugin.dispatch(.commandFinished(command: "make", exitCode: 2, seconds: 1.5), to: tab)
+        await plugin.dispatch(.prompt, to: tab)   // it unsubscribed after the first
+        #expect(tab.pills(of: "log").first?.text == "opened prompt start:make /work>/tmp end:make:2:1.5")
+        // Another tab is another object: what was kept on the first isn't there.
+        let other = testTab()
+        await plugin.dispatch(.tabOpened, to: other)
+        #expect(other.pills(of: "log").first?.text == "opened")
+        // Subscribing while the file is read is a mistake that is said.
+        #expect(throws: PluginScript.LoadError.self) { try PluginScript(source: "swiftty.on('prompt', () => {}); swiftty.plugin({ id: 'early' })") }
+    }
+
+    @Test func slowHandlersDontPileUp() async throws {
+        let plugin = try PluginScript(source: #"""
+        swiftty.plugin({ id: "slow", activate() {
+          let runs = 0;
+          swiftty.on("prompt", async tab => {
+            const mine = ++runs;
+            await new Promise(done => setTimeout(done, 80));
+            tab.setPills([{ text: `run ${mine} in ${tab.cwd}` }]);
+          });
+        } });
+        """#)
+        plugin.activate()
+        let tab = testTab()
+        // Five prompts while the first is still being looked at: it runs twice, the second time for the latest.
+        let prompts = ["/work", "/a", "/b", "/c", "/d"].map { folder in
+            Task { @MainActor in
+                tab.snapshot.cwd = folder
+                await plugin.dispatch(.prompt, to: tab)
+            }
+        }
+        for prompt in prompts { await prompt.value }
+        #expect(tab.pills(of: "slow").first?.text == "run 2 in /d")
+    }
+
+    @Test func aPluginCanAskTheMachineAnything() async throws {
+        let plugin = try PluginScript(source: #"""
+        swiftty.plugin({
+          id: "probe",
+          activate() {
+            swiftty.on("prompt", async tab => {
+              const head = await tab.run("git", "symbolic-ref", "--short", "HEAD");
+              const missing = await tab.run("nosuchprogram");
+              const folders = await tab.list("~/micromamba/envs");
+              swiftty.storage.set("seen", { times: swiftty.storage.get("seen", { times: 0 }).times + 1 });
+              const state = { head: head.text, lines: head.lines, ok: [head.ok, missing.ok], code: missing.code,
+                     file: await tab.read("notes.txt"), gone: await tab.read("nope"), folders: folders.map(f => f.name),
+                     wrote: await tab.write("out.txt", "hi"), tabs: swiftty.tabs.filter(t => t === tab).length,
+                     seen: swiftty.storage.get("seen").times, web: (await swiftty.fetch("file:///etc/hosts")).ok,
+                     where: [tab.cwd, tab.home, tab.host, tab.isLocal, tab.env.PATH, tab.lastExit, tab.resolve("x"), tab.abbreviate("/home/me/y")] };
+              tab.insert("typed");
+              state.ran = tab.submit("make");
+              tab.setPills([{ text: JSON.stringify(state) }]);
+            });
+          },
+        });
+        """#)
+        UserDefaults.standard.removeObject(forKey: "pluginStorage.probe")
+        defer { UserDefaults.standard.removeObject(forKey: "pluginStorage.probe") }
+        plugin.activate()
+        let tab = testTab(git: ["symbolic-ref": " main \n"], files: ["notes.txt": "hello"], folders: ["/home/me/micromamba/envs": ["data"]])
+        var written: [String: String] = [:], typed = "", submitted: [String] = []
+        tab.machine.write = { written[$0] = $1; return true }
+        tab.machine.insert = { typed += $0 }
+        tab.machine.submit = { submitted.append($0); return true }
+        let text = try #require(await pillsAtPrompt([plugin], tab).first?.text)
+        let state = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        #expect(state["head"] as? String == "main" && state["lines"] as? [String] == ["main"])
+        #expect(state["ok"] as? [Bool] == [true, false] && state["code"] as? Int == 1)
+        #expect(state["file"] as? String == "hello" && state["gone"] is NSNull && state["folders"] as? [String] == ["data"])
+        #expect(state["wrote"] as? Bool == true && written == ["out.txt": "hi"] && typed == "typed" && submitted == ["make"])
+        #expect(state["tabs"] as? Int == 1 && state["seen"] as? Int == 1 && state["web"] as? Bool == false && state["ran"] as? Bool == true)
+        let place = try #require(state["where"] as? [Any])
+        #expect(place.map { "\($0)" } == ["/work", "/home/me", "test", "1", "/bin", "<null>", "/work/x", "~/y"])
     }
 
     @Test func mistakesAreExplained() {
-        func problem(_ json: String) -> String {
-            do { _ = try UserPlugin(json: Data(json.utf8)); return "" } catch { return String(describing: error) }
+        func problem(_ source: String) -> String {
+            do { _ = try PluginScript(source: source); return "" } catch { return String(describing: error) }
         }
-        #expect(problem(#"{"name": "x"}"#).contains("missing \"id\""))
-        #expect(problem(#"{"id": "Bad Id"}"#).contains("lowercase"))
-        #expect(problem(#"{"id": "x", "commands": [{"name": "x", "arguments": ["nope"]}]}"#).contains("unknown argument source"))
-        #expect(problem("{").contains("not valid JSON"))
+        #expect(problem("swiftty.plugin({ name: 'x' })").contains("\"id\" must be"))
+        #expect(problem("swiftty.plugin({ id: 'Bad Id' })").contains("lowercase"))
+        #expect(problem("swiftty.plugin({ id: 'x', commands: [{ name: 'x', arguments: ['nope'] }] })").contains("unknown argument source"))
+        #expect(problem("swiftty.plugin({ id: 'x', commands: [{ summary: 'no name' }] })").contains("missing \"name\" at commands[0]"))
+        #expect(problem("swiftty.plugin({").contains("SyntaxError"))
+        #expect(problem("const x = 1;").contains("never calls swiftty.plugin"))
+        #expect(problem("\n\nnothing.here()").contains("line 3"))
+        // The way plugins worked before events is pointed to the new one.
+        #expect(problem("swiftty.plugin({ id: 'x', pills() { return []; } })").contains("tab.setPills()"))
     }
 
-    @Test func folderLoadingSkipsBrokenAndDuplicateFiles() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swiftty-plugins-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        try Data(#"{"id": "one", "pills": [{"text": "hi"}]}"#.utf8).write(to: dir.appendingPathComponent("a.json"))
-        try Data(#"{"id": "git"}"#.utf8).write(to: dir.appendingPathComponent("b.json"))
-        try Data("nope".utf8).write(to: dir.appendingPathComponent("c.json"))
-        try Data("ignored".utf8).write(to: dir.appendingPathComponent("notes.txt"))
-        let loaded = UserPlugin.loadAll(from: dir, reserved: ["git"])
-        #expect(loaded.plugins.map(\.id) == ["one"])
-        #expect(Set(loaded.problems.keys) == ["b.json", "c.json"])
-        #expect(loaded.plugins[0].pills(for: ShellSnapshot()).map(\.text) == ["hi"])
+    @Test func aPluginThatFailsSaysSoAndShowsNothing() async throws {
+        let plugin = try PluginScript(source: #"""
+        swiftty.plugin({ id: "broken",
+          activate() { swiftty.on("prompt", async tab => { throw new Error("no luck"); }); },
+          commands: [{ name: "broken", arguments: [() => { missing.thing }] }] });
+        """#)
+        plugin.activate()
+        let tab = testTab()
+        #expect(await pillsAtPrompt([plugin], tab).isEmpty)
+        #expect(plugin.problem?.contains("no luck") == true)
+        let items = await CompletionEngine(specs: plugin.commands).completions(text: "broken ", caret: 7, shell: tab.snapshot, host: .local).items
+        #expect(items.isEmpty && plugin.problem?.contains("missing") == true)
     }
-}
 
-extension ProbeScript {
-    /// Runs the probes as a tab does after a command.
-    static func runLocally(probes: [ShellProbe], cwd: String) async -> [String: String] {
-        let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
-        let script = script(probes: probes)
-        return await Task.detached {
-            decode(Data((Subprocess.run("/bin/sh", ["-c", script], cwd: cwd,
-                                        environment: ["PATH": path, "HOME": NSHomeDirectory()]) ?? "").utf8))
-        }.value
+    @Test func timersStopWithThePlugin() async throws {
+        let plugin = try PluginScript(source: #"""
+        swiftty.plugin({ id: "ticker", activate() {
+          let ticks = 0;
+          setInterval(() => { ticks += 1; for (const tab of swiftty.tabs) tab.setPills([{ text: "tick " + ticks }]); }, 50);
+        } });
+        """#)
+        plugin.activate()
+        let tab = testTab()
+        try await Task.sleep(for: .milliseconds(400))
+        let seen = tab.pills(of: "ticker").first?.text
+        #expect(seen != nil && seen != "tick 1")
+        plugin.deactivate()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(tab.pills(of: "ticker").first?.text == seen)
+    }
+
+    @Test func folderLoadingAndTheStartingPlugins() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("swiftty-plugins-\(UUID().uuidString)")
+        let dir = root.appendingPathComponent("installed"), carried = root.appendingPathComponent("carried")
+        for folder in [dir, carried] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: root) }
+        func write(_ text: String, _ name: String, in folder: URL) throws { try Data(text.utf8).write(to: folder.appendingPathComponent(name)) }
+        try write("swiftty.plugin({ id: 'one', name: 'Zed' })", "a.js", in: dir)
+        try write("swiftty.plugin({ id: 'one' })", "b.js", in: dir)
+        try write("nope(", "c.js", in: dir)
+        try write(#"{"id": "old"}"#, "old.json", in: dir)
+        try write("ignored", "notes.txt", in: dir)
+        try write("swiftty.plugin({ id: 'first', order: 0 })", "first.js", in: dir)
+        let loaded = PluginRegistry.load(from: dir)
+        // Ordered by what each asks for, then by name; the rest is said.
+        #expect(loaded.plugins.map(\.id) == ["first", "one"])
+        #expect(Set(loaded.problems.keys) == ["b.js", "c.js", "old.json"])
+        #expect(loaded.problems["old.json"]?.contains("JavaScript") == true)
+
+        // The plugins the app carries are put into the folder once: a changed one stays as
+        // it is, and a removed one stays removed.
+        let defaults = try #require(UserDefaults(suiteName: "swiftty-test-\(UUID().uuidString)"))
+        try write("swiftty.plugin({ id: 'core' })", "core.js", in: carried)
+        try write("swiftty.plugin({ id: 'one', name: 'carried' })", "a.js", in: carried)
+        PluginRegistry.seed(from: carried, into: dir, defaults: defaults)
+        #expect(PluginRegistry.load(from: dir).plugins.map(\.name) == ["first", "core", "Zed"])
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("core.js"))
+        PluginRegistry.seed(from: carried, into: dir, defaults: defaults)
+        #expect(PluginRegistry.load(from: dir).plugins.map(\.id) == ["first", "one"])
     }
 }
 

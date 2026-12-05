@@ -78,6 +78,9 @@ final class AppSettings {
     /// The welcome sheet was finished.
     var onboardingDone: Bool { didSet { defaults.set(onboardingDone, forKey: "onboardingDone") } }
 
+    /// The person has been shown the startup file (~/.swifttyrc) and how to bring their shell's setup over.
+    var startupFileOffered: Bool { didSet { defaults.set(startupFileOffered, forKey: "startupFileOffered") } }
+
     @ObservationIgnored var onHotkeyChange: (() -> Void)?
 
     private init() {
@@ -90,6 +93,7 @@ final class AppSettings {
         quickTerminalEnabled = defaults.bool(forKey: "quickTerminalEnabled")
         hideDockWithoutWindows = defaults.bool(forKey: "hideDockWithoutWindows")
         onboardingDone = defaults.bool(forKey: "onboardingDone")
+        startupFileOffered = defaults.bool(forKey: "startupFileOffered")
         hotkey = defaults.data(forKey: "hotkey").flatMap { try? JSONDecoder().decode(Hotkey.self, from: $0) } ?? .default
         TerminalEngine.optionComposes = !optionIsMeta
     }

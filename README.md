@@ -27,7 +27,8 @@
 - **A prompt that edits like a Mac.** The command line is a real macOS text field: select with the mouse, ⌥/⌘-arrow navigation, undo, Look Up, and dictation all work as they do everywhere else.
 - **Swiftty runs your commands itself.** It reads the line, finds the program and starts it directly. There is no shell process behind a tab; Swiftty keeps the folder and the variables.
 - **You see how a line will run before you run it.** As you type, the prompt colors the command and says what will happen: the program's full path, "Change folder", "Runs in zsh: a pipe", or in red that there is no such program. A line that can't run stays in the prompt instead of printing an error.
-- **zsh when you need it.** Pipes, redirection, loops and the functions from your `.zshrc` (`conda activate`, `nvm use`) run in zsh with the tab's folder and variables, and what zsh changes comes back to the tab. <kbd>⌘</kbd> <kbd>Return</kbd> runs any line that way.
+- **Its own startup file.** A tab's variables, `PATH` and aliases come from `~/.swifttyrc`, not from `.zshrc` or `.bashrc`. On first launch Swiftty offers to bring your zsh or bash setup over, shows you the result and saves it when you say so.
+- **A real shell only when a line needs one.** Pipes, redirection and loops are handed to zsh (or bash) with the tab's folder, variables and aliases, and what changes there comes back to the tab. That shell starts bare: it reads none of its own startup files. <kbd>⌘</kbd> <kbd>Return</kbd> runs any line that way.
 - **Command blocks.** Every command becomes its own card with its exit status and how long it took. Output is native, selectable text you can copy, drag, or search, and failed commands are outlined in red. Swiftty's own commands (`cd`, `export`) answer in one line instead of printing text.
 - **Long output stays manageable.** A block shows the end of a long output; **Show All** (<kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> for the last command) opens all of it, up to 50,000 lines, in a scrolling view with Find.
 - **Hints for what comes next.** As you type a command, its arguments appear above the command line as chips: the ones you have filled in show their value, the one you are on is lit with a line saying what it is, and the ones to come are outlined.
@@ -91,16 +92,36 @@ Swiftty's own command language is small on purpose:
 | `$HOME`, `${NAME}`, `$?`, `~` | Variables, the last exit code and the home folder are filled in. |
 | `*.log`, `file?.txt` | File names are matched. |
 | `NAME=value command` | The variable is set for that one command. `NAME=value` alone sets it for the tab. |
-| `cd`, `export`, `unset`, `clear`, `exit` | Swiftty does these itself. A folder's path by itself goes there. |
-| `ll`, `gst` | Aliases from your zsh are known and expanded. |
-| `ls \| wc -l`, `make && make test`, `cmd > file`, `$(…)`, `for …`, `source …`, your zsh functions | The whole line runs in zsh, marked with a **zsh** badge. |
+| `cd`, `export`, `unset`, `alias`, `unalias`, `clear`, `exit` | Swiftty does these itself. A folder's path by itself goes there. |
+| `ll`, `gst` | Your aliases (from `~/.swifttyrc`, or made with `alias`) are expanded. |
+| `ls \| wc -l`, `make && make test`, `cmd > file`, `$(…)`, `for …`, `source …` | The whole line runs in zsh, marked with a **zsh** badge. |
 
-When a line runs in zsh, it starts with the tab's folder and variables, and when it ends, zsh's folder, variables,
-aliases and functions come back. So `conda activate base` or `cd build && export CC=clang` change the tab as you
-would expect. Your `.zshrc` runs each time, so such a line starts a little slower than a direct one.
+When a line runs in zsh, it starts with the tab's folder, variables and aliases, and when it ends, zsh's folder and
+variables come back. So `cd build && export CC=clang` changes the tab as you would expect. zsh starts bare for
+such a line: your `.zshrc` is not read.
 
-Some things a shell does are not there yet: there is no <kbd>⌃</kbd> <kbd>Z</kbd> and no background jobs outside
-a zsh line, and a zsh line that ends in `exit` does not hand its changes back.
+### The startup file
+
+`~/.swifttyrc` is read when a tab opens, on the machine the tab is on (a server has its own). It is written in
+Swiftty's own command language, and no shell is started to read it:
+
+```sh
+# a comment
+export PATH=/opt/homebrew/bin:~/bin:$PATH
+export EDITOR=nvim
+alias ll='ls -alF'
+unset SOMETHING
+```
+
+Before the file, a tab has what the machine itself sets up (`/etc/paths` and `/etc/paths.d` on a Mac,
+`/etc/environment` on Linux). **Shell › Startup File…** opens the file of the current tab's machine, and can
+bring your zsh or bash setup over: Swiftty starts that shell once, when you ask, and writes what it set up
+(folders added to the `PATH`, variables, aliases) as lines you can read before saving.
+
+Some things a shell does are not there yet: shell functions (`nvm`, `conda activate`) are not known, there is no
+<kbd>⌃</kbd> <kbd>Z</kbd> and no background jobs outside a zsh line, a zsh line that ends in `exit` does not hand
+its changes back, and a script without a `#!` line is not guessed to be a shell script (start it with
+`sh script`).
 
 ### Other machines
 
@@ -154,14 +175,16 @@ and `go test ./...` in `backend/` runs the backend's.
 
 ## Plugins
 
-Built in: **Git** (current branch, branch and remote completion), **Conda** (active environment, environment
-names for `conda`, `mamba` and `micromamba`), and the basics. Switch them on and off in Settings › Plugins.
+Completions, the argument hints and the status pills above the command line come from plugins. Every plugin
+lives in the [swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins) repository; nothing is built
+into the app. A new install starts with three of them: the basics (folder and exit status), **Git** (current
+branch, branch and remote completion) and **Conda** (active environment, environment names). **Settings ›
+Plugins** lists what is installed and what the repository has besides (Homebrew, Cargo, Docker, make, npm,
+Python venv), with **Install** and **Update** a click away.
 
-Completions, the argument hints and the status pills above the command line come from plugins. More live in the
-[swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins) repository (Homebrew, Cargo, Docker, make,
-npm, Python venv): **Settings › Plugins** lists them, and **Install** adds one with a click.
-
-Want one for your favourite tool? A plugin is a small JSON file. Drop your own into Swiftty's Plugins folder
+Want one for your favourite tool? A plugin is a small JavaScript file that works like an editor extension: it
+subscribes to what happens in tabs, can run programs and read files on the tab's machine, and says what to
+show. Drop your own into Swiftty's Plugins folder
 (Settings › Plugins › Open Plugins Folder) — no rebuilding — or send it to the repository for everyone.
 [PLUGINS.md](PLUGINS.md) explains how, and the repository's
 [AGENTS.md](https://github.com/HonzaKubita/swiftty-plugins/blob/main/AGENTS.md) is written so a coding agent can write one for you.

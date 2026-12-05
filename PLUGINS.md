@@ -1,281 +1,211 @@
 # Writing a Swiftty plugin
 
-A plugin teaches Swiftty about one tool. It can contribute four things, all optional:
+A plugin teaches Swiftty about one tool, or adds something of its own. It is one JavaScript file that works
+much like an editor extension: Swiftty switches it on, it subscribes to what happens in tabs, and it says
+what it wants shown.
 
-| | What it is | Where it shows |
-|---|---|---|
-| **Completions** | A spec of the tool's subcommands, options and argument values | The list above the prompt |
-| **Argument hints** | What each argument of a command is | Chips above the command line, one per argument, while the command is typed |
-| **Probes** | Small shell snippets that report state after every command | (invisible: they feed the other two) |
-| **Status pills** | Labels built from that state | The row above the prompt (folder, git branch, …) |
+| A plugin can | With |
+|---|---|
+| Complete a command's subcommands, options and argument values, and say what each argument is | `commands` |
+| Hear when a tab opens, changes folder, runs a command, waits for the next one | `swiftty.on(event, handler)` |
+| Show status pills above a tab's prompt, at any time | `tab.setPills([...])` |
+| Run programs and read and write files on the tab's machine (this Mac or a server) | `tab.run`, `tab.read`, `tab.write`, `tab.list` |
+| Put text into the command line, or run a line | `tab.insert`, `tab.submit` |
+| Use the network, timers, and keep small values between launches | `swiftty.fetch`, `setInterval`, `swiftty.storage` |
 
-> **Just want one that exists?** Open **Settings › Plugins**: the plugins in the
-> [swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins) repository are listed there with an
-> **Install** button. That repository's [AGENTS.md](https://github.com/HonzaKubita/swiftty-plugins/blob/main/AGENTS.md)
-> is also the best place to send a coding agent that should write a plugin for you: it describes the JSON
-> format completely, without needing this source tree.
+Every plugin lives in the [swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins) repository,
+including the ones a new install starts with (the folder pill, git, conda): nothing is built into the app.
+They are the best examples to copy from, and the repository's `swiftty.d.ts` is the exact reference for
+everything below (use it for editor help, or to write a plugin in TypeScript).
 
-There are two ways to write one:
+> **Just want one that exists?** Open **Settings › Plugins**: installed plugins and the ones the repository
+> has besides are in one list, with **Install** and **Update** buttons.
 
-- **A JSON file** you drop into a folder. No Xcode, no rebuilding, works in the app you already have.
-  Start here.
-- **A Swift file** compiled into Swiftty, for plugins that need real logic, and for sharing with everyone
-  through a pull request.
-
-Both can do the same things, and both work on this Mac and on servers that have Swiftty's backend.
-
-## The quick way: a JSON plugin
+## Getting started
 
 1. Open **Settings › Plugins** and click **Open Plugins Folder**
    (`~/Library/Application Support/Swiftty/Plugins`).
-2. Put a `.json` file there. **Add Example** writes `npm.json`, a small working plugin to start from.
+2. Put a `.js` file there. **Add Example** writes `example.js`, a small working plugin to start from.
 3. Click **Reload**. It works at once, in every open tab.
 
-To share it, send it to the [swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins) repository;
-then anyone can install it from Settings.
+If a file has a mistake, Settings shows it with what's wrong and on which line. A plugin that fails while it
+runs shows the error under its name there; `console.log` writes to the app's error output.
 
-If a file has a mistake, Settings shows it with what's wrong and where.
+```js
+swiftty.plugin({
+  id: "npm",                       // lowercase letters, digits, - or _; the file is <id>.js
+  name: "npm",
+  summary: "Shows when a folder is an npm project and completes its scripts.",
+  symbol: "shippingbox",           // an SF Symbol
 
-```json
-{
-  "id": "npm",
-  "name": "npm",
-  "summary": "Shows when a folder is an npm project and completes its scripts.",
-  "symbol": "shippingbox",
-
-  "probes": {
-    "name": "[ -f package.json ] && sed -n 's/^ *\"name\": *\"\\([^\"]*\\)\".*/\\1/p' package.json | head -n 1",
-    "scripts": "[ -f package.json ] && sed -n '/\"scripts\"/,/}/{/\"scripts\"/!s/^ *\"\\([^\"]*\\)\":.*/\\1/p;}' package.json"
+  activate() {
+    swiftty.on("prompt", async tab => {
+      const text = await tab.read("package.json");
+      const project = text ? JSON.parse(text) : null;
+      tab.scripts = project ? project.scripts || {} : {};
+      tab.setPills(project ? [{ text: project.name, tint: "red" }] : []);
+    });
   },
 
-  "pills": [
-    { "symbol": "shippingbox", "text": "{name}", "tint": "red", "help": "npm package {name}" }
+  commands: [{
+    name: "npm", summary: "Node package manager",
+    subcommands: [
+      { name: "run", summary: "Run a script",
+        arguments: [({ tab }) => Object.keys(tab.scripts || {})],
+        hints: [{ name: "script", summary: "A script from package.json" }] },
+    ],
+  }],
+});
+```
+
+A file calls `swiftty.plugin({ … })` exactly once. Everything else in the file is ordinary JavaScript.
+
+| | |
+|---|---|
+| `id` | Required. Also the prefix of the plugin's pill ids. |
+| `name`, `summary`, `symbol` | Shown in Settings |
+| `order` | Where its pills stand among all plugins': lower first, 100 when left out |
+| `commands` | Completion specs (below) |
+| `activate()` | Called once when the plugin is switched on: subscribe here |
+| `deactivate()` | Called when it is switched off or reloaded. Subscriptions and timers go by themselves. |
+
+## Events
+
+`swiftty.on(event, handler)` subscribes, from `activate()` on, and returns a function that unsubscribes.
+A handler gets the tab and the event's details, and may be `async`.
+
+| Event | When | Details |
+|---|---|---|
+| `tabOpened` | A tab is there: it opened, or the plugin was just switched on | |
+| `tabClosed` | | |
+| `prompt` | The tab waits for a command: it just opened, or a command ended | |
+| `directoryChanged` | The tab's folder changed | `{ from }` |
+| `environmentChanged` | A variable of the tab was set or removed | |
+| `commandStarted` | A program started | `{ command }` |
+| `commandFinished` | It ended | `{ command, exitCode, seconds }` |
+
+`prompt` is the one most plugins want: "something may have changed, look again". Subscribe to the finer
+ones to do less: a pill that only depends on a variable needs `prompt` and `environmentChanged` and never
+asks the machine anything.
+
+## What keeps this fast
+
+- **Nothing runs for a plugin that didn't subscribe.** A plugin with only `commands` costs nothing while you work.
+- **Nobody waits for you.** Handlers of different plugins run side by side, and each plugin's pills change
+  when that plugin says so; a slow plugin delays only its own pills.
+- **Events don't pile up.** While a tab's handlers for an event still run, the same event in that tab doesn't
+  start them again: they run once more when done, for the latest state. So an old answer never overwrites
+  a newer one.
+- **Remember instead of asking again.** The tab object is yours to keep things on. Ask the machine only when
+  something can have changed (see how `conda.js` looks for environments at most once a minute, or right
+  after a `conda` command).
+- **One engine.** Each plugin has a JavaScript context of its own, and all of them share one heap. A plugin's
+  code runs on the app's main thread: keep it short, and do the waiting with `await`.
+
+## The `tab`
+
+An open tab is the same object every time your plugin sees it, in every handler and completion. Put what
+you learned on it (`tab.scripts = …`); it goes away with the tab.
+
+| | |
+|---|---|
+| `tab.id` | A unique text for the tab |
+| `tab.cwd` | The tab's folder (an absolute path on its machine) |
+| `tab.home` | The home folder there, or `null` |
+| `tab.env` | The tab's variables, as an object (`tab.env.PATH`) |
+| `tab.lastExit` | The exit code of the last command, or `null` |
+| `tab.isLocal` | `false` when the tab is on another machine |
+| `tab.host` | The machine's name as the app shows it |
+| `tab.resolve(path)` | A path made absolute against the tab's folder, with `~` as home |
+| `tab.abbreviate(path)` | A path with the home folder shortened to `~` |
+| `await tab.run(program, ...arguments)` | Runs a program on the tab's machine, without a terminal and without a shell, in the tab's folder and with its variables. Resolves to `{ ok, code, out, text, lines }`: `ok` is true when it exited with 0, `out` is what it printed, `text` the same trimmed, `lines` its non-empty lines. What it prints as errors is dropped. A program that isn't there gives `ok: false`, never an exception. A last argument of `{ dir: "sub" }` runs it in another folder. |
+| `await tab.read(path)` | A text file's contents (up to a megabyte), or `null` when it can't be read |
+| `await tab.write(path, text)` | Writes a text file, making its folders. `true` when it was written. |
+| `await tab.list(folder)` | What a folder holds: `[{ name, isFolder, isProgram }]`, empty when it can't be read |
+| `tab.setPills(pills)` | What your plugin shows above the tab's prompt, replacing what it showed before. `[]` shows nothing. |
+| `tab.insert(text)` | Puts text into the tab's command line |
+| `tab.submit(line)` | Runs a line as if it was typed. `false` when the tab is busy. |
+
+Everything asked of a tab goes to the machine the tab is on, through Swiftty's backend. The same plugin
+works for a tab on this Mac and a tab on a server, and nothing is installed on the server for it.
+
+`tab.run` gives the program no shell: `tab.run("git", "status", "--short")` starts `git` with those two
+arguments. There are no pipes or globs to quote; do that work in JavaScript.
+
+### Pills
+
+```js
+tab.setPills([{ id: "head", symbol: "arrow.triangle.branch", text: "main", tint: "orange", help: "On main" }]);
+```
+
+| | |
+|---|---|
+| `text` | What the pill says. A pill without text isn't shown. |
+| `symbol` | An SF Symbol; the plugin's own when left out |
+| `tint` | `accent`, `red`, `orange`, `yellow`, `green`, `blue`, `purple`; grey when left out |
+| `help` | The tooltip |
+| `id` | Unique within the plugin (it becomes `<plugin id>.<id>`); give one to a pill that comes and goes, so it animates as itself |
+| `shrinks` | `true` for a pill that should give way first when space runs out (a long path) |
+
+## The rest of `swiftty`
+
+| | |
+|---|---|
+| `swiftty.tabs` | Every open tab (for a timer that updates them all) |
+| `await swiftty.fetch(url, { method, headers, body })` | An http(s) request. Resolves to `{ ok, status, text, headers, json() }`; never throws (`status` 0 and `error` when there was no answer). |
+| `swiftty.storage.get(key, fallback)`, `.set(key, value)` | Small values kept between launches, per plugin (anything JSON can hold) |
+| `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval` | As in a browser. They stop when the plugin is switched off. |
+| `swiftty.lines(text)` | A text's non-empty, trimmed lines (takes `null`) |
+| `console.log(...)` | Writes to the app's error output |
+
+A plugin has the JavaScript language and what is listed here. There is no `require`, no DOM and no direct
+access to the app's windows.
+
+## `commands`
+
+A list of command specs. Each one describes a command's subcommands, options, and where the values of its
+arguments come from.
+
+```js
+{ name: "switch", summary: "Switch branches", aliases: ["sw"],
+  options: [
+    { names: ["-c", "--create"], summary: "Create and switch to a new branch", hint: "new branch" },
+    { names: ["-s", "--source"], summary: "From this commit", argument: branches },
   ],
-
-  "commands": [
-    {
-      "name": "npm",
-      "summary": "Node package manager",
-      "subcommands": [
-        { "name": "run", "summary": "Run a script", "arguments": [ { "probe": "scripts" } ] },
-        { "name": "install", "aliases": ["i"], "summary": "Install dependencies",
-          "options": [ { "names": ["-D", "--save-dev"], "summary": "As a dev dependency" } ],
-          "arguments": [] }
-      ]
-    }
-  ]
-}
+  arguments: [branches, "files"],
+  hints: [{ name: "branch", summary: "The branch to switch to" }],
+  subcommands: [ /* more specs */ ] }
 ```
 
-| Key | Meaning |
+| | |
 |---|---|
-| `id` | Required. Lowercase letters, digits, `-`, `_`. Must not be a built-in's id (`core`, `git`, `conda`). |
-| `name`, `summary`, `symbol` | How it appears in Settings. `symbol` is an [SF Symbol](https://developer.apple.com/sf-symbols/) name. |
-| `probes` | Name → shell snippet, run after every command. See [Probes](#probes) for the rules. |
-| `pills` | Each has `text`, and optionally `symbol`, `tint`, `help`, `when`. |
-| `commands` | Each has `name`, and optionally `summary`, `aliases`, `subcommands`, `options`, `arguments`, `hints`. |
+| `name`, `aliases`, `summary` | The command's name, other spellings, and a few words about it |
+| `subcommands` | Specs of the same shape |
+| `options` | `{ names, summary, argument, hint }`. An option with an `argument` (a source, see below) or a `hint` takes a value. A plain string is an option with just a name. |
+| `arguments` | Where the positional arguments' values come from: a list of sources, merged. Left out, files are offered, like a shell's default. `[]` means nothing completes. |
+| `hints` | What each positional argument is, in order: `"name"` or `{ name, summary, optional, repeats, symbol }`. They don't change what completes; they say what to type. |
 
-`hints` says what each positional argument is, in order. Each is a name, or
-`{ "name": "branch", "summary": "The branch to switch to", "optional": true, "repeats": true }`. An option
-that takes a value gets `"hint": "name"` next to its `names`. See [Argument hints](#argument-hints).
+### Sources
 
-**Pills.** `{name}` in `text` or `help` becomes the first line that probe printed, and a pill is hidden while
-any probe it mentions printed nothing. For a fixed label, name the probe that decides in `when`:
-`{ "text": "npm", "when": "scripts" }`. Tints: `secondary` (default), `accent`, `red`, `orange`, `yellow`,
-`green`, `blue`, `purple`.
-
-**Arguments.** `arguments` lists where a command's values come from; an option's `argument` is a single one:
-
-| Source | Completes |
+| | |
 |---|---|
-| `"files"`, `"directories"` | Paths |
-| `{ "values": ["dev", "prod"] }` | A fixed list |
-| `{ "probe": "scripts" }` | One word per line the probe printed |
+| `"files"`, `"directories"` | Files and folders on the tab's machine |
+| `["debug", "release"]` | A fixed list of words |
+| `({ words, current, tab }) => […]` | A function: `words` is the command and the words after it, `current` the partial word at the caret, `tab` the tab (with whatever you kept on it). It may be `async` and may ask the tab things. Return everything; Swiftty filters by what's typed. |
+| `{ values: …, kind: "branch" }` or `{ values: …, symbol: "network" }` | A list or function, with an icon for its rows. Kinds: `command`, `subcommand`, `option`, `file`, `folder`, `branch`, `environment`, `value`. `symbol` is any SF Symbol. |
 
-Leave `arguments` out and the command completes files, as a shell would; `[]` means it takes none. Add
-`"symbol": "play"` to a source to choose the icon of its rows.
+A source returns words, or rows with more to say: `{ text, detail, kind, symbol }`. `detail` is the dimmed
+text on the right.
 
-Probe names are local to your file (`scripts` is reported as `npm.scripts`). To read another plugin's probe,
-write its full key, such as `git.head`.
+Prefer reading what you kept on the tab over asking it from a source: that is there the moment the list
+opens. Ask from a source only for something too slow or too rare to gather on every prompt.
 
-A JSON plugin can't replace a command a built-in plugin already completes (`git`, `conda`, `cd`, …).
+## Rules of thumb
 
-## The full way: a Swift plugin
-
-Built-in plugins are compiled into the app. Each one is a single Swift file in
-[`Sources/Swiftty/Plugins/Builtin`](Sources/Swiftty/Plugins/Builtin), and a pull request is how one gets added.
-[`GitPlugin.swift`](Sources/Swiftty/Plugins/Builtin/GitPlugin.swift) and
-[`CondaPlugin.swift`](Sources/Swiftty/Plugins/Builtin/CondaPlugin.swift) are good ones to copy.
-
-### A complete example
-
-```swift
-// Sources/Swiftty/Plugins/Builtin/NodePlugin.swift
-import Foundation
-
-struct NodePlugin: SwifttyPlugin {
-    let id = "node"
-    let name = "Node.js"
-    let summary = "Shows the project's package name and completes npm scripts."
-    let symbol = "hexagon"          // SF Symbol, shown in Settings › Plugins
-
-    let probes = [
-        // Prints one script name per line; nothing when there's no package.json.
-        ShellProbe("node.scripts", #"[ -f package.json ] && sed -n '/"scripts"/,/}/{/"scripts"/!s/^ *"\([^"]*\)":.*/\1/p;}' package.json"#),
-    ]
-
-    func pills(for shell: ShellSnapshot) -> [StatusPill] {
-        guard !shell.lines("node.scripts").isEmpty else { return [] }
-        return [StatusPill(id: "node.project", symbol: "hexagon", text: "npm", tint: .green)]
-    }
-
-    var commands: [CommandSpec] {
-        let scripts = ArgumentSource.words { $0.lines("node.scripts") }
-        return [CommandSpec("npm", "Node package manager", subcommands: [
-            CommandSpec("run", "Run a script", arguments: [scripts]),
-            CommandSpec("install", "Install dependencies", aliases: ["i"], options: [
-                .init("-D", "--save-dev", summary: "As a dev dependency"),
-            ], arguments: []),
-        ])]
-    }
-}
-```
-
-Then add it to the list in [`PluginRegistry.swift`](Sources/Swiftty/Plugins/PluginRegistry.swift):
-
-```swift
-nonisolated static let builtins: [any SwifttyPlugin] = [
-    CorePlugin(), GitPlugin(), CondaPlugin(),
-    NodePlugin(),
-]
-```
-
-That's all: it appears in Settings › Plugins with a switch, its pills join the row in list order, and its
-completions work on this Mac and on servers that have Swiftty's backend.
-
-### Completions
-
-A `CommandSpec` describes one command. The engine walks the words already typed down the spec's
-`subcommands`, then offers what fits at the caret:
-
-- **`subcommands`**: nested `CommandSpec`s. Their `summary` shows dimmed on the right of the row.
-- **`options`**: offered once the word starts with `-`. Give an option an `argument` when it takes a value
-  (`-n <env>`), and that value completes too.
-- **`arguments`**: where positional values come from. Several sources are merged in order.
-  - `nil` (the default) means "not specified": files, like a shell would.
-  - `[]` means the command takes nothing.
-
-Argument sources:
-
-| Source | Completes |
-|---|---|
-| `.files`, `.directories` | Paths, on whichever machine the shell runs on |
-| `.oneOf(["zsh", "bash"])` | A fixed list |
-| `.words(kind: .branch) { shell in … }` | Words computed from the shell's state (usually probe output) |
-| `.custom { request in … }` | Full control: return `[Completion]`, may be `async` |
-
-Return everything you know; Swiftty filters by what's typed (prefix matches first, then matches anywhere),
-escapes the inserted text for the shell, and removes duplicates. `sudo`, `env VAR=x` and similar wrappers in
-front of your command are skipped for you.
-
-## Argument hints
-
-Completions offer values; hints say what a value *is*. While a command is typed, Swiftty lays it out above
-the prompt as a row of chips, one per argument:
-
-- an argument already typed shows a check mark and its value,
-- the one being typed is lit, with a line beside the row saying what it is,
-- the ones still to come are outlined, dashed when they can be left out,
-- one that repeats counts its values, and options already given appear as chips with theirs.
-
-For `git clone https://… ` that is: `git clone` · ✓ url https://… · **folder** optional · "Where to put it".
-
-```swift
-CommandSpec("clone", "Copy a repository", arguments: [.directories],
-            hints: [.init("url", "Where the repository is"), .init("folder", "Where to put it", optional: true)])
-
-CommandSpec("commit", "Record changes", options: [
-    .init("-m", "--message", summary: "Commit message", hint: "message"),
-])
-```
-
-- `hints` are positional: the first describes the first argument. `optional: true` shows it in brackets;
-  `repeats: true` (last hint only) keeps it current for every further argument.
-- Give every option that takes a value a `hint` (or an `argument` source): it is how Swiftty knows the next
-  word belongs to the option and isn't an argument.
-- Hints don't change what completes. A command can have hints and no completions (a URL can't be completed,
-  but it can be named).
-- Keep the name to a word or two and the summary to a short phrase without a full stop.
-- Each chip has an icon. Swiftty picks one from the name (`branch`, `folder`, `file`, `url`, `message`,
-  `image`, `remote` and other common names have their own); give `symbol:` (JSON: `"symbol"`) with an SF Symbol
-  name to choose another.
-
-## Probes
-
-A probe is a line or two of shell whose standard output Swiftty reads **after every command**, and whenever
-the tab's folder or variables change. That is what keeps pills current: change branch, activate an
-environment, and the pills follow.
-
-Swiftty has no shell of its own to run them in, so its backend runs all the probes together in one `sh`,
-in the tab's folder and with the tab's variables.
-
-```swift
-ShellProbe("git.head", "git symbolic-ref --quiet --short HEAD 2>/dev/null")
-```
-
-Rules:
-
-- **Be fast**: a few milliseconds. The prompt doesn't wait for probes, but the pills are stale until they
-  finish. Read a file or a variable rather than starting a slow program (`conda env list` takes a second;
-  reading `~/.conda/environments.txt` is instant).
-- **POSIX `sh` syntax only.** Probes run in `/bin/sh`, on Macs and on Linux servers alike.
-- **Only exported variables are visible** (`$CONDA_DEFAULT_ENV`, `$VIRTUAL_ENV`, `$PWD`). There are no
-  shell-local variables, aliases or functions to look at.
-- **Print nothing when there's nothing to say.** stderr is discarded.
-- **Don't change anything.** Probes run in their own `sh` and can't set the tab's variables anyway.
-- Name the key `<plugin id>.<name>`.
-
-Probes run in order in that one `sh`, so a later one can reuse a variable an earlier one set
-(prefix such variables with `_swiftty_`).
-
-Not everything needs a probe. The tab's variables are in the snapshot already (`shell.environment`), so a
-pill for `$CONDA_DEFAULT_ENV` or `$AWS_PROFILE` reads it there; in a JSON plugin, write `{$AWS_PROFILE}` in
-a pill's `text` or `help`, or `"when": "$AWS_PROFILE"`. Use a probe when something has to be worked out:
-read from a file, trimmed, listed.
-
-Read the output back from a `ShellSnapshot`:
-
-```swift
-shell["git.head"]          // String?, nil when the probe printed nothing
-shell.lines("git.refs")    // [String], one per non-empty line
-shell.cwd, shell.home, shell.isLocal, shell.lastExitCode
-shell.environment["VIRTUAL_ENV"]   // the tab's variables, no probe needed
-shell.abbreviated(path)    // "/Users/me/x" → "~/x"
-```
-
-Probes are the only way a plugin learns about the shell, which is why plugins work unchanged on servers: the
-backend there runs them and sends back what they printed (see [`ProbeScript.swift`](Sources/Swiftty/Plugins/ProbeScript.swift)).
-
-### Status pills
-
-`pills(for:)` is a pure function from a `ShellSnapshot` to the pills to show. Return `[]` when your tool isn't
-in play; a pill that is always there is noise.
-
-```swift
-StatusPill(id: "conda.env", symbol: "shippingbox", text: name, tint: .green, help: "Conda environment \(name)")
-```
-
-`id` must be unique across plugins, `symbol` is an SF Symbol name, and `help` is the tooltip.
-
-## Testing
-
-[`Tests/SwifttyTests/CompletionTests.swift`](Tests/SwifttyTests/CompletionTests.swift) shows how to test a
-plugin without a terminal: build a `ShellSnapshot` with the values your probes would report, and assert on
-the completions and pills.
-
-```bash
-swift test
-```
-
-To try it in the app, build with `scripts/bundle.sh` (it needs Go, for the backend) and run any command:
-probes are read from the enabled plugins each time they run.
+- Show nothing when your tool isn't in play. Most folders aren't your project.
+- Don't change anything unasked from a `prompt` handler: it runs after every command. No `git fetch`, no
+  writing files. `tab.write`, `tab.submit` and the network are for things the person would expect of your plugin.
+- When two installed plugins complete the same command, the one that sorts first (`order`, then name) wins.
+- To share a plugin, send it to the [swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins)
+  repository, where it is reviewed; then anyone can install it from Settings. Its `AGENTS.md` is written so a
+  coding agent can write one for you.

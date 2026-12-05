@@ -1,12 +1,25 @@
 import AppKit
 import SwiftUI
 
-/// First-launch welcome: what Swiftty is, in four lines.
+/// First-launch welcome: what Swiftty is, in a few lines, then bringing the person's
+/// zsh or bash setup over to Swiftty's own startup file.
 struct OnboardingView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @State private var settingUp = false
+    @State private var startupFile: StartupFile?
 
     var body: some View {
+        if settingUp, let startupFile {
+            StartupFileView(file: startupFile, dismissTitle: "Skip", saveTitle: "Save and Start") { finish() }
+                .padding(28)
+                .frame(width: 580)
+        } else {
+            welcome
+        }
+    }
+
+    private var welcome: some View {
         VStack(spacing: 22) {
             VStack(spacing: 10) {
                 Image(nsImage: NSApp.applicationIconImage)
@@ -24,7 +37,7 @@ struct OnboardingView: View {
                 Feature(symbol: "character.cursor.ibeam", title: "A prompt that edits like a Mac",
                         text: "Selection, ⌥/⌘ navigation, undo, and completions that open as you type.")
                 Feature(symbol: "play.circle", title: "Swiftty runs your commands itself",
-                        text: "The prompt shows how a line will run as you type. Pipes and your zsh functions run in zsh; ⌘Return sends any line there.")
+                        text: "The prompt shows how a line will run as you type. No zsh or bash sits behind a tab; only a line that needs one (a pipe, a loop) is handed to it.")
                 Feature(symbol: "square.stack", title: "Command blocks",
                         text: "Every command gets its own card with selectable output, exit status and timing.")
                 Feature(symbol: "server.rack", title: "Local and remote",
@@ -34,16 +47,30 @@ struct OnboardingView: View {
             }
             .frame(maxWidth: 420, alignment: .leading)
 
-            Button("Get Started") { finish() }
+            Button("Continue") {
+                startupFile = StartupFile()
+                withAnimation(.snappy) { settingUp = true }
+            }
                 .buttonStyle(.glassProminent)
                 .keyboardShortcut(.defaultAction)
         }
         .padding(36)
         .frame(width: 540)
+        #if DEBUG
+        // SWIFTTY_DEBUG_SETUP: go on to the startup file after a moment.
+        .task {
+            guard ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SETUP"] != nil else { return }
+            try? await Task.sleep(for: .seconds(4))
+            startupFile = StartupFile()
+            settingUp = true
+        }
+        #endif
     }
 
     private func finish() {
         app.settings.onboardingDone = true
+        app.settings.startupFileOffered = true
+        startupFile?.close()
         dismiss()
     }
 }

@@ -12,12 +12,11 @@ import (
 // Shell is what a tab's shell knows: the folder, the variables, the aliases. The
 // backend holds it itself; there is no shell process behind a tab.
 type Shell struct {
-	Cwd       string
-	PrevCwd   string
-	Env       map[string]string
-	Aliases   map[string]string
-	Functions map[string]bool
-	LastExit  int
+	Cwd      string
+	PrevCwd  string
+	Env      map[string]string
+	Aliases  map[string]string
+	LastExit int
 	// Chosen says which program a name means when the PATH has several (Option-Tab).
 	Chosen map[string]string
 }
@@ -86,13 +85,92 @@ type Plan struct {
 	assign map[string]string
 }
 
-var builtins = map[string]bool{"cd": true, "export": true, "unset": true, "exit": true, "clear": true}
+var builtins = map[string]bool{"cd": true, "export": true, "unset": true, "alias": true, "unalias": true, "exit": true, "clear": true}
+
+// The built-in commands that only change what the shell knows: the startup file's lines.
+var settings = map[string]bool{"export": true, "unset": true, "alias": true, "unalias": true}
+
+// note is what the backend has to say about a line it handled itself.
+type note struct {
+	Kind  string `json:"kind"` // folder, set, removed, variables, error
+	Text  string `json:"text"`
+	Error bool   `json:"error"`
+}
+
+// set carries out export, unset, alias or unalias.
+func (s *Shell) set(p *Plan) note {
+	failed := func(text string) note { return note{Kind: "error", Text: text, Error: true} }
+	switch p.Name {
+	case "export":
+		var names []string
+		for _, arg := range p.args {
+			eq := strings.IndexByte(arg, '=')
+			if eq < 0 {
+				continue
+			}
+			if !isName(arg[:eq]) {
+				return failed(arg[:eq] + " can't be a variable's name")
+			}
+			s.Env[arg[:eq]] = arg[eq+1:]
+			names = append(names, arg[:eq])
+		}
+		if len(names) == 0 {
+			return note{Kind: "set", Text: "Nothing to set"}
+		}
+		return note{Kind: "set", Text: "Set " + strings.Join(names, ", ")}
+	case "unset":
+		var known []string
+		for _, name := range p.args {
+			if _, ok := s.Env[name]; ok {
+				delete(s.Env, name)
+				known = append(known, name)
+			}
+		}
+		if len(known) == 0 {
+			return note{Kind: "removed", Text: "Nothing to remove"}
+		}
+		return note{Kind: "removed", Text: "Removed " + strings.Join(known, ", ")}
+	case "alias":
+		var names []string
+		for _, arg := range p.args {
+			eq := strings.IndexByte(arg, '=')
+			if eq <= 0 {
+				if value, ok := s.Aliases[arg]; ok && len(p.args) == 1 {
+					return note{Kind: "set", Text: arg + " means " + value}
+				}
+				return failed("An alias is written name='what it stands for'")
+			}
+			if strings.ContainsAny(arg[:eq], " \t/") {
+				return failed(arg[:eq] + " can't be an alias's name")
+			}
+			s.Aliases[arg[:eq]] = arg[eq+1:]
+			names = append(names, arg[:eq])
+		}
+		if len(names) == 0 {
+			return note{Kind: "set", Text: strconv.Itoa(len(s.Aliases)) + " aliases"}
+		}
+		return note{Kind: "set", Text: "Alias " + strings.Join(names, ", ")}
+	case "unalias":
+		var known []string
+		for _, name := range p.args {
+			if _, ok := s.Aliases[name]; ok {
+				delete(s.Aliases, name)
+				known = append(known, name)
+			}
+		}
+		if len(known) == 0 {
+			return note{Kind: "removed", Text: "Nothing to remove"}
+		}
+		return note{Kind: "removed", Text: "Removed " + strings.Join(known, ", ")}
+	}
+	return failed("Not something that can be set")
+}
 
 // Words that only mean something inside a real shell.
 var shellWords = map[string]bool{}
 
 func init() {
-	for _, w := range strings.Fields(`. source eval exec alias unalias setopt unsetopt function autoload typeset local
+	for _, w := range strings.Fields(`. source eval exec setopt unsetopt function autoload typeset local
 		declare read for while until if case select repeat [[ (( { time fg bg jobs wait disown pushd popd dirs history
 		fc type whence where set builtin command noglob print trap ulimit umask bindkey compdef rehash hash let return
 		shift zmodload zstyle shopt`) {
@@ -328,6 +406,11 @@ func (s *Shell) tokenize(text string) tokens {
 		case c == '~' && w == nil && (i+1 == len(chars) || strings.ContainsRune(" \t/", chars[i+1])):
 			literals(s.home())
 			i++
+		case c == '~' && w != nil && w.assignName != "" && (len(w.text) == w.valueStart || strings.HasSuffix(w.text, ":")) &&
+			(i+1 == len(chars) || strings.ContainsRune(" \t/:", chars[i+1])):
+			// NAME=~/x and the folders of a path list, as shells read them.
+			literals(s.home())
+			i++
 		case c == '=' && w != nil && w.assignName == "" && isName(w.text) && string(chars[w.start:i]) == w.text:
 			// NAME= typed plainly (no quotes or variables in the name).
 			w.assignName = w.text
@@ -413,10 +496,6 @@ func (s *Shell) planExpanding(text string, expanded map[string]bool) *Plan {
 				sub.Message = "an alias that needs it"
 			}
 			return sub
-		}
-		if s.Functions[name] {
-			p.Action, p.Message = "shell", "a shell function"
-			return p
 		}
 		if shellWords[name] {
 			p.Action, p.Message = "shell", "a shell command"

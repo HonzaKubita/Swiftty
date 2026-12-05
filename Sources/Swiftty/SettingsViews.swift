@@ -110,18 +110,21 @@ struct HotkeyRecorder: View {
     }
 }
 
-/// Which plugins contribute completions and status pills, and the user's own.
+/// The plugins: the installed ones (switch, update, remove) and the ones the repository
+/// has besides (install), in one list.
 struct PluginsSettings: View {
     @State private var registry = PluginRegistry.shared
     @State private var catalog = PluginCatalog.shared
 
+    /// What the repository has that isn't installed.
+    private var available: [PluginCatalog.Entry] {
+        catalog.entries.filter { entry in !registry.plugins.contains { $0.id == entry.id } }
+    }
+
     var body: some View {
         Form {
-            Section("Built In") {
-                ForEach(PluginRegistry.builtins, id: \.id) { row($0) }
-            }
             Section {
-                ForEach(registry.user, id: \.id) { row($0) }
+                ForEach(registry.plugins) { installedRow($0) }
                 ForEach(registry.problems.sorted(by: { $0.key < $1.key }), id: \.key) { file, problem in
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
@@ -132,27 +135,12 @@ struct PluginsSettings: View {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
                 }
-                if registry.user.isEmpty && registry.problems.isEmpty {
-                    Text("Install one from the repository below, or put your own .json file in the Plugins folder.")
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("Yours")
-            } footer: {
-                HStack {
-                    Button("Open Plugins Folder") { openFolder() }
-                    Button("Reload") { registry.reload() }
-                    Spacer()
-                    Button("Add Example") { addExample() }
-                        .help("Writes npm.json, a small working plugin to start from")
-                }
-            }
-            Section {
+                ForEach(available) { availableRow($0) }
                 switch catalog.state {
                 case .idle, .loading:
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("Reading the list…").foregroundStyle(.secondary)
+                        Text("Reading the plugin repository…").foregroundStyle(.secondary)
                     }
                 case .failed(let why):
                     Label {
@@ -164,21 +152,21 @@ struct PluginsSettings: View {
                         Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
                     }
                 case .loaded:
-                    ForEach(catalog.entries) { catalogRow($0) }
-                    if catalog.entries.isEmpty {
-                        Text("The repository has no plugins yet.").foregroundStyle(.secondary)
-                    }
+                    EmptyView()
                 }
-            } header: {
-                Text("From the Plugin Repository")
             } footer: {
-                HStack(alignment: .top) {
-                    Text("Installing downloads the plugin's file into your Plugins folder. Plugins run small shell snippets after every command; the ones here are reviewed.")
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Plugins come from Swiftty's plugin repository, where each one is reviewed, or from a .js file of your own in the Plugins folder. A plugin is a small program: it can run commands, read and write files on the machines your tabs are on, and use the network.")
                         .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Open Repository") { NSWorkspace.shared.open(PluginCatalog.repository) }
-                    Button("Refresh") { catalog.refresh() }
-                        .disabled(catalog.state == .loading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button("Open Plugins Folder") { openFolder() }
+                        Button("Reload") { registry.reload(); catalog.refresh() }
+                        Button("Add Example") { addExample() }
+                            .help("Writes example.js, a small working plugin to start from")
+                        Spacer()
+                        Button("Open Repository") { NSWorkspace.shared.open(PluginCatalog.repository) }
+                    }
                 }
             }
         }
@@ -199,10 +187,39 @@ struct PluginsSettings: View {
         #endif
     }
 
-    /// A plugin from the repository: install it with a click, or take it out again.
-    private func catalogRow(_ entry: PluginCatalog.Entry) -> some View {
-        let installed = registry.user.contains { $0.id == entry.id } && catalog.isInstalled(entry)
+    /// An installed plugin: switch it on and off; update or remove it.
+    private func installedRow(_ plugin: PluginScript) -> some View {
+        let entry = catalog.entry(for: plugin)
         return HStack {
+            Toggle(isOn: Binding(get: { registry.isEnabled(plugin) }, set: { registry.setEnabled(plugin, $0) })) {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(plugin.name)
+                        Text(plugin.summary).font(.caption).foregroundStyle(.secondary)
+                        if let problem = plugin.problem ?? catalog.problems[plugin.id] {
+                            Text(problem).font(.caption).foregroundStyle(.red)
+                        }
+                    }
+                } icon: {
+                    Image(systemName: plugin.symbol)
+                }
+            }
+            if catalog.installing.contains(plugin.id) {
+                ProgressView().controlSize(.small)
+            } else if let entry, catalog.hasUpdate(for: plugin) {
+                Button("Update") { catalog.install(entry) }
+                    .help("The repository has a newer \(plugin.name)")
+            }
+        }
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([plugin.file]) }
+            Button("Remove", role: .destructive) { registry.remove(plugin) }
+        }
+    }
+
+    /// A plugin the repository has: install it with a click.
+    private func availableRow(_ entry: PluginCatalog.Entry) -> some View {
+        HStack {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.name)
@@ -213,44 +230,26 @@ struct PluginsSettings: View {
             } icon: {
                 Image(systemName: entry.symbol ?? "puzzlepiece.extension")
             }
+            .foregroundStyle(.secondary)
             Spacer()
             if catalog.installing.contains(entry.id) {
                 ProgressView().controlSize(.small)
-            } else if installed {
-                Button("Remove") { catalog.remove(entry) }
-            } else if PluginRegistry.builtins.contains(where: { $0.id == entry.id }) {
-                Text("Built in").font(.caption).foregroundStyle(.secondary)
             } else {
                 Button("Install") { catalog.install(entry) }
-                    .buttonStyle(.borderedProminent)
             }
         }
-    }
-
-    private func row(_ plugin: any SwifttyPlugin) -> some View {
-        Toggle(isOn: Binding(get: { registry.isEnabled(plugin) }, set: { registry.setEnabled(plugin, $0) })) {
-            Label {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(plugin.name)
-                    Text(plugin.summary).font(.caption).foregroundStyle(.secondary)
-                }
-            } icon: {
-                Image(systemName: plugin.symbol)
-            }
-        }
-        .disabled(plugin.id == CorePlugin.id)
     }
 
     private func openFolder() {
-        try? FileManager.default.createDirectory(at: UserPlugin.folder, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(UserPlugin.folder)
+        try? FileManager.default.createDirectory(at: PluginRegistry.folder, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(PluginRegistry.folder)
     }
 
     private func addExample() {
-        try? FileManager.default.createDirectory(at: UserPlugin.folder, withIntermediateDirectories: true)
-        let file = UserPlugin.folder.appendingPathComponent("npm.json")
+        try? FileManager.default.createDirectory(at: PluginRegistry.folder, withIntermediateDirectories: true)
+        let file = PluginRegistry.folder.appendingPathComponent("example.js")
         if !FileManager.default.fileExists(atPath: file.path) {
-            try? Data(UserPlugin.example.utf8).write(to: file)
+            try? Data(PluginRegistry.example.utf8).write(to: file)
         }
         registry.reload()
         NSWorkspace.shared.activateFileViewerSelecting([file])

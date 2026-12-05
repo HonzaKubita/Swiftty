@@ -39,14 +39,6 @@ struct BackendEntry: Decodable, Sendable {
     var x: Bool
 }
 
-/// The environment a tab starts with on a machine: what the user's shell sets up at login.
-/// The app keeps the last one per machine, so new tabs there start at once.
-struct BackendBoot: Codable, Sendable, Equatable {
-    var env: [String: String]
-    var aliases: [String: String]?
-    var functions: [String]?
-}
-
 struct BackendRequest: Encodable, Sendable {
     var op: String
     var id: Int?
@@ -66,7 +58,8 @@ struct BackendRequest: Encodable, Sendable {
     var value: String?
     var cwd: String?
     var lang: String?
-    var boot: BackendBoot?
+    var signal: String?
+    var path: String?
 }
 
 struct BackendMessage: Decodable, Sendable {
@@ -85,12 +78,17 @@ struct BackendMessage: Decodable, Sendable {
     var env: [String: String]?
     var lastExit: Int32?
     var code: Int32?
-    var boot: BackendBoot?
+    var path: String?
+}
+
+extension Notification.Name {
+    /// A machine's startup file (~/.swifttyrc) was saved; the object is the machine ("local", "ssh:host").
+    static let startupFileChanged = Notification.Name("SwifttyStartupFileChanged")
 }
 
 enum Backend {
     /// The protocol's version: the backend is installed on servers under this name.
-    static let version = "1"
+    static let version = "3"
     static let magic = Data("\u{0}SWIFTTY-BACKEND \(version)\n".utf8)
 
     #if arch(arm64)

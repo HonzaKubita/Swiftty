@@ -23,6 +23,21 @@ cp "$BIN/Swiftty" "$APP/Contents/MacOS/Swiftty"
 mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources/backend"
 cp "$ROOT"/build/backend/swiftty-backend-darwin-* "$APP/Contents/Helpers/"
 cp "$ROOT"/build/backend/swiftty-backend-linux-* "$APP/Contents/Resources/backend/"
+# The plugins a new install starts with. Their sources live in the swiftty-plugins
+# repository, like every plugin's; the app carries a copy and puts it into the user's
+# Plugins folder on first launch. SWIFTTY_PLUGINS_REPO names a checkout (default: the
+# folder next to this one; without one, the repository is fetched).
+DEFAULT_PLUGINS="core git conda"
+PLUGINS_REPO="${SWIFTTY_PLUGINS_REPO:-$ROOT/../swiftty-plugins}"
+if [ ! -d "$PLUGINS_REPO/plugins" ]; then
+  PLUGINS_REPO="$ROOT/build/swiftty-plugins"
+  rm -rf "$PLUGINS_REPO"
+  git clone --quiet --depth 1 https://github.com/HonzaKubita/swiftty-plugins "$PLUGINS_REPO"
+fi
+mkdir -p "$APP/Contents/Resources/plugins"
+for plugin in $DEFAULT_PLUGINS; do
+  cp "$PLUGINS_REPO/plugins/$plugin.js" "$APP/Contents/Resources/plugins/"
+done
 # Sparkle, for in-app updates.
 mkdir -p "$APP/Contents/Frameworks"
 ditto "$BIN/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"

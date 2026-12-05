@@ -1,64 +1,9 @@
 import Foundation
 
-// The plugin API. A plugin teaches Swiftty about one program or tool:
-//
-//   • `commands` — completions and argument hints for its command line, as a declarative spec
-//   • `probes`   — small shell snippets that report state after every command
-//   • `pills`    — status pills above the prompt, built from that state
-//
-// Plugins are plain value types with no access to the UI or to the shell's terminal. Everything
-// they know about the shell comes from `ShellSnapshot`, so the same plugin
-// works for tabs on this Mac and on servers running Swiftty's backend.
-//
-// Users can also add plugins without rebuilding, as JSON files (see UserPlugin.swift).
-//
-// To add a built-in one: create a file in Plugins/Builtin, conform to `SwifttyPlugin`,
-// and add it to `PluginRegistry.builtins`. GitPlugin.swift is a good one to copy.
-
-protocol SwifttyPlugin: Sendable {
-    /// Stable identifier, also the prefix of its probe keys ("git" → "git.branch").
-    var id: String { get }
-    /// Shown in Settings › Plugins.
-    var name: String { get }
-    var summary: String { get }
-    /// SF Symbol shown in Settings.
-    var symbol: String { get }
-
-    /// Shell snippets run after every command, on the machine the tab is on.
-    var probes: [ShellProbe] { get }
-    /// Completion specs for the commands this plugin knows.
-    var commands: [CommandSpec] { get }
-    /// Pills to show above the prompt for a shell in this state, in order.
-    func pills(for shell: ShellSnapshot) -> [StatusPill]
-}
-
-extension SwifttyPlugin {
-    var symbol: String { "puzzlepiece.extension" }
-    var probes: [ShellProbe] { [] }
-    var commands: [CommandSpec] { [] }
-    func pills(for shell: ShellSnapshot) -> [StatusPill] { [] }
-}
-
-// MARK: - Shell state
-
-/// A shell snippet whose standard output Swiftty reads after every command.
-///
-/// The backend runs all probes in one `/bin/sh`, in the tab's folder and with its
-/// (exported) variables. Rules:
-///   • POSIX sh syntax only.
-///   • It should be fast (a few milliseconds): the pills are stale until it finishes.
-///   • It can't change the tab's state; it runs in its own sh.
-///   • Print nothing when there is nothing to report. stderr is discarded.
-struct ShellProbe: Sendable, Hashable {
-    /// "<plugin id>.<name>", e.g. "git.branch". Read it back with `shell["git.branch"]`.
-    var key: String
-    var script: String
-
-    init(_ key: String, _ script: String) {
-        self.key = key
-        self.script = script
-    }
-}
+// The types plugins are made of on the Swift side: what a tab's shell looks like
+// (`ShellSnapshot`), status pills, and the completion specs a plugin's commands become.
+// Plugins themselves are JavaScript files (see PluginScript.swift and PLUGINS.md); the
+// ones that come with Swiftty live in Plugins/Builtin and are written the same way.
 
 /// What Swiftty knows about a shell at its current prompt.
 struct ShellSnapshot: Sendable, Equatable {
@@ -72,24 +17,12 @@ struct ShellSnapshot: Sendable, Equatable {
     var lastExitCode: Int32?
     /// The tab's variables (what programs started in it get as their environment).
     var environment: [String: String] = [:]
-    /// Probe output by key, trimmed.
-    var values: [String: String] = [:]
+    /// The open tab this was taken of (see `PluginTab`): how a plugin's completions reach
+    /// the tab's machine and what the plugin last learned about it.
+    var tab: UUID?
 
     /// The folders programs are looked for in.
     var path: String? { environment["PATH"] }
-
-    /// A probe's output, or nil when it printed nothing.
-    subscript(key: String) -> String? {
-        guard let v = values[key], !v.isEmpty else { return nil }
-        return v
-    }
-
-    /// A probe's output split into non-empty lines.
-    func lines(_ key: String) -> [String] {
-        (values[key] ?? "").split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-    }
 
     /// `path` with the home directory shortened to "~".
     func abbreviated(_ path: String) -> String {
@@ -126,6 +59,8 @@ struct StatusPill: Sendable, Hashable, Identifiable {
     var tint: Tint = .secondary
     /// Tooltip.
     var help: String?
+    /// The pill gives way first when space runs out (a long folder name).
+    var shrinks = false
 }
 
 // MARK: - Completions

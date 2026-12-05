@@ -140,8 +140,8 @@ final class PaneModel {
     private(set) var isAlternateScreen = false
     private(set) var title = ""
     private(set) var context = ShellContext()
-    /// What the plugins' probes printed after the last command (see `ProbeScript`).
-    private(set) var shellValues: [String: String] = [:]
+    /// What the plugins have to say about the tab: the pills above the prompt.
+    private(set) var pills: [StatusPill] = []
     private(set) var blocks: [CommandBlock] = []
     private(set) var running: CommandRecord?
     /// Rows the live block shows for the running command.
@@ -163,7 +163,7 @@ final class PaneModel {
     /// The shell's state, as plugins see it.
     var shell: ShellSnapshot {
         ShellSnapshot(cwd: context.cwd, home: context.home, isLocal: !isRemote, lastExitCode: blocks.last?.exitCode,
-                      environment: context.environment, values: shellValues)
+                      environment: context.environment, tab: pluginTab.id)
     }
 
     /// The files of the machine the shell is on, for completion.
@@ -188,8 +188,11 @@ final class PaneModel {
     @ObservationIgnored private var grid: (columns: Int, rows: Int, cellWidth: Int, cellHeight: Int)?
     @ObservationIgnored weak var promptView: NSView?
     @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
-    @ObservationIgnored private var probeRound = 0
-    @ObservationIgnored private var pluginObservation: NSObjectProtocol?
+    /// The tab as plugins see it: what they may ask of its machine goes through the backend.
+    @ObservationIgnored private let pluginTab = PluginTab()
+    @ObservationIgnored private var startupFileObservation: NSObjectProtocol?
+    /// True once the plugins were told the tab is open.
+    @ObservationIgnored private var pluginsKnow = false
     @ObservationIgnored private var hostID = HostModel.localId
 
     // Another machine: the tab starts on this Mac's backend, which runs the ssh that connects.
@@ -212,16 +215,64 @@ final class PaneModel {
         remote = destination == nil ? .none : .waiting
         terminalView = TerminalView()
         terminalView.terminalDelegate = self
+        // A program that just started shows its block a moment after it began: hand it the
+        // keyboard once its terminal is in the window, so typing goes to it (a REPL, a prompt).
+        terminalView.onWindowChange = { [weak self] in
+            guard let self, self.terminalView.window != nil, self.shellState == .running else { return }
+            DispatchQueue.main.async { self.updateFocus() }
+        }
         terminalView.sizesGridToBounds = false
         terminalView.rowWindowProvider = { [weak self] frame in self?.liveWindow(for: frame) }
         configureTerminalView()
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.applyTheme() }
         }
-        pluginObservation = NotificationCenter.default.addObserver(forName: .pluginsChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshProbes() }
+        // The startup file of a machine was saved: tabs there that sit at a prompt take it up.
+        startupFileObservation = NotificationCenter.default.addObserver(forName: .startupFileChanged, object: nil, queue: .main) { [weak self] note in
+            let machine = note.object as? String
+            MainActor.assumeIsolated {
+                guard let self, machine == self.hostID, self.status == .live, self.shellState == .prompt else { return }
+                self.backend?.send(BackendRequest(op: "reloadrc"))
+            }
         }
-        startLocalBackend()
+        pluginTab.onPills = { [weak self] pills in
+            if let self, pills != self.pills { self.pills = pills }
+        }
+        pluginTab.machine = PluginTab.Machine(
+            run: { [weak self] arguments, folder, limit in
+                guard let reply = await self?.backend?.ask(BackendRequest(op: "capture", argv: arguments, dir: folder, limit: limit)),
+                      let code = reply.code else { return nil }
+                return PluginTab.Output(code: Int(code), out: reply.out ?? "")
+            },
+            read: { [weak self] path in
+                await self?.backend?.ask(BackendRequest(op: "read", path: path))?.out
+            },
+            write: { [weak self] path, text in
+                await self?.backend?.ask(BackendRequest(op: "write", text: text, path: path))?.result == "written"
+            },
+            list: { [weak self] folder in
+                await self?.backend?.ask(BackendRequest(op: "list", dir: folder, limit: 2000))?.entries?
+                    .map { DirectoryEntry(name: $0.n, isDirectory: $0.d, isExecutable: $0.x) }
+            },
+            insert: { [weak self] text in
+                guard let self, self.shellState == .prompt else { return }
+                self.promptText += text
+            },
+            submit: { [weak self] line in
+                guard let self, self.status == .live, self.shellState == .prompt else { return false }
+                self.submit(line)
+                return true
+            })
+        if let destination, let link = BackendLink.existing(for: destination) {
+            // Other tabs already talk to that machine's backend: this one joins them, with
+            // nothing to connect, ask or install.
+            remote = .none
+            isRemote = true
+            hostID = "ssh:" + destination
+            backend = connect(on: link, cwd: nil, machine: hostID)
+        } else {
+            startLocalBackend()
+        }
     }
 
     // MARK: The backend
@@ -232,29 +283,25 @@ final class PaneModel {
             return
         }
         do {
-            backend = try connect(executable: binary.path, arguments: [], cwd: destination == nil ? startDirectory : nil,
-                                  machine: HostModel.localId)
+            backend = connect(on: try BackendLink(executable: binary.path), cwd: destination == nil ? startDirectory : nil,
+                              machine: HostModel.localId)
         } catch {
             status = .failed("Swiftty's backend didn't start: \(error.localizedDescription)")
         }
     }
 
-    /// Start a backend and ask it to get ready. Its words reach `heard` with the connection they came from.
-    private func connect(executable: String, arguments: [String], cwd: String?, machine: String) throws -> BackendConnection {
+    /// Open a tab on a backend and ask it to get ready. Its words reach `heard` with the connection they came from.
+    private func connect(on link: BackendLink, cwd: String?, machine: String) -> BackendConnection {
         let box = ConnectionBox()
-        let connection = try BackendConnection(executable: executable, arguments: arguments) { [weak self] event in
+        let connection = BackendConnection(on: link) { [weak self] event in
             if let self, let connection = box.connection { self.heard(event, from: connection) }
         }
         box.connection = connection
-        connection.send(BackendRequest(op: "init", cwd: cwd, lang: Backend.language, boot: Self.boots[machine]))
+        connection.send(BackendRequest(op: "init", cwd: cwd, lang: Backend.language))
         return connection
     }
 
     private final class ConnectionBox: @unchecked Sendable { weak var connection: BackendConnection? }
-
-    /// What each machine's login environment last was ("local", "ssh:host"). A new tab's
-    /// backend starts from it at once and reads the real thing again in the background.
-    private static var boots: [String: BackendBoot] = [:]
 
     private func heard(_ event: BackendConnection.Event, from connection: BackendConnection) {
         if connection === remoteCandidate {
@@ -267,8 +314,9 @@ final class PaneModel {
             receive(data)
         case .message(let message):
             switch message.ev {
-            case "boot": if let boot = message.boot { Self.boots[hostID] = boot }
             case "state": apply(state: message)
+            // Something the backend has to say unasked (a line of the startup file it couldn't use).
+            case "note": if let said = message.note { blocks.append(CommandBlock(id: UUID(), command: said.kind == "error" ? "~/.swifttyrc" : "", output: StyledText(), exitCode: said.error ? 1 : 0, note: BlockNote(said))) }
             case "ready": ready()
             case "exit": finished(code: message.code ?? -1)
             default: break
@@ -290,9 +338,12 @@ final class PaneModel {
         if let shell = message.shell { next.shellName = shell }
         if let last = message.lastExit { next.lastExitCode = last }
         guard next != context else { return }
-        let moved = next.cwd != context.cwd || next.environment != context.environment
+        let before = context
         context = next
-        if moved, shellState == .prompt { refreshProbes() }
+        guard pluginsKnow else { return }
+        pluginTab.snapshot = shell
+        if next.cwd != before.cwd { PluginRegistry.shared.emit(.directoryChanged(from: before.cwd), in: pluginTab) }
+        if next.environment != before.environment { PluginRegistry.shared.emit(.environmentChanged, in: pluginTab) }
     }
 
     /// The backend knows the user's environment: the tab can run commands.
@@ -301,7 +352,7 @@ final class PaneModel {
             status = .connecting("Connecting to \(hostName)…")
         } else {
             status = .live
-            refreshProbes()
+            atPrompt()
         }
         kick()
     }
@@ -323,7 +374,11 @@ final class PaneModel {
     /// The tab is closing: end what runs in it.
     func stop() {
         onExit = nil
-        if let pluginObservation { NotificationCenter.default.removeObserver(pluginObservation) }
+        if pluginsKnow {
+            pluginsKnow = false
+            PluginRegistry.shared.closed(pluginTab)
+        }
+        if let startupFileObservation { NotificationCenter.default.removeObserver(startupFileObservation) }
         backend?.close()
         remoteCandidate?.close()
         backend = nil
@@ -419,8 +474,8 @@ final class PaneModel {
         remote = .switching
         status = .connecting("Starting Swiftty's backend on \(hostName)…")
         do {
-            remoteCandidate = try connect(executable: SSH.executable, arguments: SSH.backendCommand(destination), cwd: nil,
-                                          machine: "ssh:" + destination)
+            // One connection per machine: every tab there shares it.
+            remoteCandidate = connect(on: try BackendLink.shared(for: destination), cwd: nil, machine: "ssh:" + destination)
         } catch {
             plainSSH()
         }
@@ -565,6 +620,7 @@ final class PaneModel {
         running = record
         liveRows = 1
         shellState = .running
+        if pluginsKnow, remote == .none || remote == .switching { PluginRegistry.shared.emit(.commandStarted(command: record.command), in: pluginTab) }
         configureTerminalView()
         updateFocus()
     }
@@ -601,6 +657,11 @@ final class PaneModel {
         configureTerminalView()
         terminalView.refresh()
         updateFocus()
+        if pluginsKnow, phase == .none || phase == .switching {
+            pluginTab.snapshot = shell
+            PluginRegistry.shared.emit(.commandFinished(command: record.command, exitCode: Int(code),
+                                                        seconds: Date().timeIntervalSince(record.startedAt)), in: pluginTab)
+        }
         switch phase {
         case .detecting:
             connected(code: code)
@@ -617,25 +678,34 @@ final class PaneModel {
     }
 
     private func commandEnded() {
-        refreshProbes()
+        atPrompt()
         #if DEBUG
         if status == .live { DebugAutorun.next(for: self) }
         #endif
     }
 
-    /// Ask the plugins' probes about the folder and environment as they are now.
-    private func refreshProbes() {
-        guard let backend, status == .live || remote == .switching else { return }
-        probeRound += 1
-        let round = probeRound
-        let probes = PluginRegistry.shared.probes
-        guard !probes.isEmpty else { return }
-        backend.request(BackendRequest(op: "sh", script: ProbeScript.script(probes: probes))) { [weak self] message in
-            guard let self, round == self.probeRound, let out = message?.out else { return }
-            let values = ProbeScript.decode(Data(out.utf8))
-            if values != self.shellValues { self.shellValues = values }
+    /// The tab waits for a command: tell the plugins, which look at it as it is now (its
+    /// folder, variables, last exit) and say what they see.
+    private func atPrompt() {
+        guard backend != nil, status == .live || remote == .switching else { return }
+        pluginTab.snapshot = shell
+        pluginTab.hostName = isRemote ? hostName : "This Mac"
+        if !pluginsKnow {
+            pluginsKnow = true
+            PluginRegistry.shared.opened(pluginTab)
         }
+        PluginRegistry.shared.emit(.prompt, in: pluginTab)
     }
+
+    /// Ask the tab's backend something from outside the command line (the startup file's sheet).
+    func ask(_ request: BackendRequest) async -> BackendMessage? {
+        await backend?.ask(request)
+    }
+
+    /// The tab's machine, as the app names machines ("local", "ssh:host").
+    var machineID: String { hostID }
+    /// The tab's machine, as people name it.
+    var machineName: String { isRemote ? hostName : "this Mac" }
 
     /// Set or remove a variable from outside the command line (the environment list).
     func setVariable(_ name: String, to value: String?) {
@@ -708,6 +778,18 @@ final class PaneModel {
     /// Run a finished block's command again, the way it ran before.
     func rerun(_ block: CommandBlock) {
         submit(block.command, inShell: block.viaShell != nil)
+    }
+
+    /// How the running program can be ended from outside it.
+    enum Stop: String {
+        case terminate = "TERM"  // ⌘.: asks it to end (it may clean up first)
+        case kill = "KILL"       // ⌥⌘.: ends it at once
+    }
+
+    /// Stop or kill the running program, whatever it does with the keys it gets.
+    func stop(_ how: Stop) {
+        guard shellState == .running else { return }
+        backend?.send(BackendRequest(op: "signal", signal: how.rawValue))
     }
 
     /// ⌘K: remove the finished blocks. (A running program keeps its own terminal.)

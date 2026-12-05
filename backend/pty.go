@@ -20,6 +20,15 @@ func setSize(f *os.File, size winsize) {
 	ioctl(f.Fd(), syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&size)))
 }
 
+// foregroundGroup is the process group the terminal sends ⌃C to, or 0.
+func foregroundGroup(master *os.File) int {
+	var group int32
+	if ioctl(master.Fd(), syscall.TIOCGPGRP, uintptr(unsafe.Pointer(&group))) != nil {
+		return 0
+	}
+	return int(group)
+}
+
 // startOnPTY starts a program on a new pseudo-terminal of the given size, as the leader
 // of a new session with that terminal as its controlling terminal.
 func startOnPTY(path string, args []string, env []string, dir string, size winsize) (*exec.Cmd, *os.File, error) {
@@ -42,11 +51,8 @@ func startOnPTY(path string, args []string, env []string, dir string, size winsi
 			SysProcAttr: &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}}
 		return cmd, cmd.Start()
 	}
+	// A script without a "#!" line doesn't start: Swiftty doesn't hand it to some shell.
 	cmd, err := start(path, args)
-	if err == syscall.ENOEXEC || (err != nil && isExecFormat(err)) {
-		// A script without a "#!" line: run it with sh, as shells do.
-		cmd, err = start("/bin/sh", append([]string{path}, args...))
-	}
 	if err != nil {
 		master.Close()
 		return nil, nil, err
@@ -55,6 +61,9 @@ func startOnPTY(path string, args []string, env []string, dir string, size winsi
 }
 
 func isExecFormat(err error) bool {
+	if err == syscall.ENOEXEC {
+		return true
+	}
 	if pe, ok := err.(*os.PathError); ok {
 		return pe.Err == syscall.ENOEXEC
 	}

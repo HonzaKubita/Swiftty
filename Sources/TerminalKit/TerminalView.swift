@@ -196,6 +196,13 @@ public final class TerminalView: MTKView, MTKViewDelegate {
     public private(set) var scrollFraction: CGFloat = 0
     /// Called when the scroll position changes (for overlays that follow rows).
     public var onScroll: (() -> Void)?
+    /// Called when the view has been put in a window (or taken out of one).
+    public var onWindowChange: (() -> Void)?
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowChange?()
+    }
     private var altScrollRemainder: CGFloat = 0
 
     /// Jump to the newest output.

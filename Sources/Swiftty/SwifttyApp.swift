@@ -87,6 +87,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.selectTab(offset: 1)
         case ([.command, .shift], "["), ([.command, .shift], "{"):
             state.selectTab(offset: -1)
+        case (.command, "."):
+            state.selectedTab?.pane.stop(.terminate)
+        case ([.command, .option], "."):
+            state.selectedTab?.pane.stop(.kill)
         case (.command, let digit) where digit.count == 1 && ("1"..."9").contains(digit):
             state.selectTab(index: Int(digit)! - 1)
         default:
@@ -165,6 +169,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? await Task.sleep(for: .seconds(3)); log("after return")
                 press("w", code: 0x0D, flags: .command)
                 try? await Task.sleep(for: .seconds(3)); log("after cmd-W")
+            }
+        }
+        // SWIFTTY_DEBUG_STARTUP_FILE=<seconds>: choose Shell › Startup File… after that long.
+        if let after = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_STARTUP_FILE"].flatMap(Double.init) {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(after))
+                NotificationCenter.default.post(name: .showStartupFile, object: nil)
+            }
+        }
+        // SWIFTTY_DEBUG_TABS=<n>[:<line>]: once the first tab is live, open n more on its
+        // host, run the line in each (default `sleep 300`), then close the first of them.
+        if let spec = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_TABS"] {
+            Task { @MainActor in
+                @MainActor func log(_ text: String) { FileHandle.standardError.write(Data("TABS \(text)\n".utf8)) }
+                @MainActor func live(_ pane: PaneModel, within seconds: Int) async -> Bool {
+                    for _ in 0..<(seconds * 20) where pane.status != .live { try? await Task.sleep(for: .milliseconds(50)) }
+                    return pane.status == .live
+                }
+                let parts = spec.split(separator: ":", maxSplits: 1)
+                let count = Int(parts.first ?? "") ?? 1, line = parts.count > 1 ? String(parts[1]) : "sleep 300"
+                try? await Task.sleep(for: .seconds(2))
+                guard let window = NSApp.windows.first(where: { model.state(for: $0) != nil }),
+                      let state = model.state(for: window), let first = state.selectedTab else { return }
+                log("first tab live=\(await live(first.pane, within: 60)) remote=\(first.pane.isRemote)")
+                var opened: [TabModel] = []
+                for number in 1...max(count, 1) {
+                    let started = Date()
+                    let tab = state.newTab(on: first.host)
+                    opened.append(tab)
+                    let isLive = await live(tab.pane, within: 30)
+                    let took = Int(Date().timeIntervalSince(started) * 1000)
+                    try? await Task.sleep(for: .milliseconds(300))   // its view sizes the terminal
+                    tab.pane.submit(line) { accepted in
+                        log("tab \(number): live=\(isLive) after \(took) ms remote=\(tab.pane.isRemote) cwd=\(tab.pane.cwd) ran=\(accepted)")
+                    }
+                }
+                try? await Task.sleep(for: .seconds(3))
+                if let tab = opened.first { state.close(tab) }
+                log("closed one: tabs=\(state.tabs.count)")
             }
         }
         // SWIFTTY_DEBUG_TAB_CLICK: open a second tab, click the first tab's chip in the
@@ -249,6 +292,11 @@ struct SwifttyCommands: Commands {
     @FocusedValue(\.windowState) private var state
     @Environment(\.openWindow) private var openWindow
 
+    /// The selected pane of the window with the keyboard.
+    private var keyPane: PaneModel? {
+        (state ?? model.state(for: NSApp.keyWindow))?.selectedTab?.pane
+    }
+
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
             Button("About Swiftty") { openWindow(id: "about") }
@@ -283,9 +331,20 @@ struct SwifttyCommands: Commands {
             Button("Show Variables") { pane?.showingEnvironment.toggle() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(pane == nil)
+            Button("Startup File…") { NotificationCenter.default.post(name: .showStartupFile, object: nil) }
+                .disabled(pane == nil)
             Button("Show All of the Last Output") { pane?.viewing = pane?.lastFinished }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(pane?.lastFinished?.output.isEmpty != false)
+            Divider()
+            // Always enabled, and the pane is looked up when chosen: the menu doesn't see the
+            // window's state while a running program's terminal has the keyboard. With no
+            // program running these do nothing.
+            Button("Stop Program") { keyPane?.stop(.terminate) }
+                .keyboardShortcut(".")
+            Button("Kill Program") { keyPane?.stop(.kill) }
+                .keyboardShortcut(".", modifiers: [.command, .option])
+            Divider()
             Button("Clear") { pane?.clearScreen() }
                 .keyboardShortcut("k")
                 .disabled(pane == nil)

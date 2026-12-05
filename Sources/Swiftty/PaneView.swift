@@ -259,7 +259,7 @@ struct PromptBar: View {
             ContextChips(pane: pane)
                 .padding(.bottom, Self.rowSpacing)
             if let running = pane.runningCommand, pane.shellState == .running {
-                RunningRow(command: running)
+                RunningRow(pane: pane, command: running)
             } else {
                 // Above the command line, so the line itself never moves when hints come and
                 // go: the bar grows upward.
@@ -306,12 +306,11 @@ struct ContextChips: View {
     let pane: PaneModel
 
     var body: some View {
-        let pills = PluginRegistry.shared.pills(for: pane.shell)
+        let pills = pane.pills
         HStack(spacing: 6) {
             ForEach(pills) { pill in
                 Chip(pill: pill)
-                    // The folder gives way first when space runs out.
-                    .layoutPriority(pill.id == "core.cwd" ? 0 : 1)
+                    .layoutPriority(pill.shrinks ? 0 : 1)
                     .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
             Spacer(minLength: 0)
@@ -650,6 +649,7 @@ struct OfferView: View {
 
 /// Shown in place of the field while a command runs.
 struct RunningRow: View {
+    let pane: PaneModel
     let command: CommandRecord
 
     var body: some View {
@@ -660,10 +660,23 @@ struct RunningRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer()
-            Text("⌃C to stop")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            // From outside the program: it works even when the program ignores ⌃C.
+            Button { pane.stop(.terminate) } label: {
+                Label("Stop", systemImage: "stop.fill")
+            }
+            .help("Ask the program to end (⌘.)")
+            Button { pane.stop(.kill) } label: {
+                Label {
+                    Text("Kill")
+                } icon: {
+                    Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+                }
+            }
+            .help("End the program at once, without letting it clean up (⌥⌘.)")
         }
+        .buttonStyle(.glass)
+        .controlSize(.small)
+        .labelStyle(.titleAndIcon)
         .frame(minHeight: 18)
     }
 }

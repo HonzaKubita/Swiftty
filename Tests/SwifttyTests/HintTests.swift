@@ -2,8 +2,10 @@ import Foundation
 import Testing
 @testable import Swiftty
 
-@Suite struct HintTests {
-    private let engine = CompletionEngine(specs: PluginRegistry.builtins.flatMap(\.commands))
+@MainActor @Suite struct HintTests {
+    private let engine: CompletionEngine
+
+    init() throws { engine = CompletionEngine(specs: try defaultPlugins().flatMap(\.commands)) }
 
     private func help(_ text: String) -> (signature: String, current: String?, summary: String?)? {
         guard let help = engine.argumentHelp(text: text, caret: (text as NSString).length) else { return nil }
@@ -50,13 +52,13 @@ import Testing
         #expect(help("git status ") == nil)
     }
 
-    @Test func jsonPluginsCanGiveHints() async throws {
-        let plugin = try UserPlugin(json: Data(#"""
-        { "id": "tool", "commands": [ { "name": "tool",
-            "options": [ { "names": ["-o", "--output"], "summary": "Where to write", "hint": "file" } ],
-            "arguments": [],
-            "hints": [ "input", { "name": "extra", "summary": "More inputs", "optional": true, "repeats": true } ] } ] }
-        """#.utf8))
+    @Test func pluginsCanGiveHints() async throws {
+        let plugin = try PluginScript(source: #"""
+        swiftty.plugin({ id: "tool", commands: [{ name: "tool",
+            options: [{ names: ["-o", "--output"], summary: "Where to write", hint: "file" }],
+            arguments: [],
+            hints: ["input", { name: "extra", summary: "More inputs", optional: true, repeats: true }] }] });
+        """#)
         let engine = CompletionEngine(specs: plugin.commands)
         func current(_ text: String) -> String? { engine.argumentHelp(text: text, caret: (text as NSString).length)?.placeholder }
         #expect(current("tool ") == "‹input›")
@@ -64,33 +66,41 @@ import Testing
         #expect(current("tool -o out.txt in.txt ") == "[‹extra›…]")
         #expect(current("tool a b c ") == "[‹extra›…]")
         // The value of an option with only a hint completes to nothing, not to the command's arguments.
-        let shell = ShellSnapshot(cwd: "/", home: nil, isLocal: true, lastExitCode: nil, values: [:])
+        let shell = ShellSnapshot(cwd: "/", home: nil, isLocal: true, lastExitCode: nil)
         let items = await engine.completions(text: "tool -o ", caret: 8, shell: shell, host: .local).items
         #expect(items.isEmpty)
         // The example Swiftty writes for people has hints too.
-        let npm = try UserPlugin(json: Data(UserPlugin.example.utf8))
-        #expect(CompletionEngine(specs: npm.commands).argumentHelp(text: "npm run ", caret: 8)?.placeholder == "‹script›")
+        let example = try PluginScript(source: PluginRegistry.example)
+        #expect(CompletionEngine(specs: example.commands).argumentHelp(text: "npm run ", caret: 8)?.placeholder == "‹script›")
     }
 
-    @Test func pillsCanShowTheTabsVariables() throws {
-        let plugin = try UserPlugin(json: Data(#"""
-        { "id": "aws", "pills": [ { "text": "{$AWS_PROFILE}", "help": "Profile {$AWS_PROFILE} in {$AWS_REGION}" },
-                                   { "text": "debug", "when": "$DEBUG" } ] }
-        """#.utf8))
-        var shell = ShellSnapshot()
-        #expect(plugin.pills(for: shell).isEmpty)
-        shell.environment = ["AWS_PROFILE": "work", "AWS_REGION": "eu-central-1", "DEBUG": "1"]
-        #expect(plugin.pills(for: shell).map(\.text) == ["work", "debug"])
-        #expect(plugin.pills(for: shell).first?.help == "Profile work in eu-central-1")
+    @Test func pillsCanShowTheTabsVariables() async throws {
+        let plugin = try PluginScript(source: #"""
+        function show(tab) {
+          const pills = [];
+          if (tab.env.AWS_PROFILE) pills.push({ text: tab.env.AWS_PROFILE, help: `Profile ${tab.env.AWS_PROFILE} in ${tab.env.AWS_REGION}` });
+          if (tab.env.DEBUG) pills.push({ id: "debug", text: "debug", tint: "orange" });
+          tab.setPills(pills);
+        }
+        swiftty.plugin({ id: "aws", activate() { swiftty.on("prompt", show); swiftty.on("environmentChanged", show); } });
+        """#)
+        plugin.activate()
+        let tab = testTab()
+        #expect(await pillsAtPrompt([plugin], tab).isEmpty)
+        tab.snapshot.environment = ["AWS_PROFILE": "work", "AWS_REGION": "eu-central-1", "DEBUG": "1"]
+        await plugin.dispatch(.environmentChanged, to: tab)
+        let pills = tab.pills(of: "aws")
+        #expect(pills.map(\.text) == ["work", "debug"] && pills.map(\.id) == ["aws.pill0", "aws.debug"])
+        #expect(pills.first?.help == "Profile work in eu-central-1" && pills.last?.tint == .orange)
     }
 
     @Test func catalogOnlyTakesPlainPluginFiles() {
         func entry(_ id: String, _ file: String) -> PluginCatalog.Entry { .init(id: id, name: id, summary: "", symbol: nil, file: file) }
-        #expect(PluginCatalog.isSafe(entry("npm", "plugins/npm.json")))
-        #expect(!PluginCatalog.isSafe(entry("npm", "../../npm.json")))
-        #expect(!PluginCatalog.isSafe(entry("npm", "plugins/other.json")))
-        #expect(!PluginCatalog.isSafe(entry("../x", "plugins/../x.json")))
-        #expect(!PluginCatalog.isSafe(entry("", "plugins/.json")))
+        #expect(PluginCatalog.isSafe(entry("npm", "plugins/npm.js")))
+        #expect(!PluginCatalog.isSafe(entry("npm", "../../npm.js")))
+        #expect(!PluginCatalog.isSafe(entry("npm", "plugins/other.js")))
+        #expect(!PluginCatalog.isSafe(entry("../x", "plugins/../x.js")))
+        #expect(!PluginCatalog.isSafe(entry("", "plugins/.js")))
     }
 
     /// The plugins in the swiftty-plugins repository, when it is checked out next to this one.
@@ -98,12 +108,12 @@ import Testing
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("swiftty-plugins/plugins")
         let files = ((try? FileManager.default.contentsOfDirectory(at: repo, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "json" }
+            .filter { $0.pathExtension == "js" }
         for file in files {
-            let plugin = try UserPlugin(contentsOf: file)
+            let plugin = try PluginScript(contentsOf: file)
             #expect(plugin.id == file.deletingPathExtension().lastPathComponent)
         }
-        guard let docker = try files.first(where: { $0.lastPathComponent == "docker.json" }).map(UserPlugin.init(contentsOf:)) else { return }
+        guard let docker = try files.first(where: { $0.lastPathComponent == "docker.js" }).map({ try PluginScript(contentsOf: $0) }) else { return }
         let engine = CompletionEngine(specs: docker.commands)
         #expect(engine.argumentHelp(text: "docker run -p ", caret: 14)?.placeholder == "‹host:container›")
         #expect(engine.argumentHelp(text: "docker compose up ", caret: 18)?.placeholder == "[‹service›…]")

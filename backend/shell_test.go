@@ -18,9 +18,8 @@ func fixture(t *testing.T) *Shell {
 	os.WriteFile(dir+"/tool", []byte("#!/bin/sh\n"), 0o755)
 	os.WriteFile(dir+"/bin2/ls", []byte("#!/bin/sh\n"), 0o755)
 	return &Shell{Cwd: dir, LastExit: 3, Chosen: map[string]string{},
-		Env:       map[string]string{"PATH": "/bin:/usr/bin:" + dir + "/bin2", "HOME": "/home/me", "NAME": "two words"},
-		Aliases:   map[string]string{"ll": "ls -l", "both": "ls | wc"},
-		Functions: map[string]bool{"conda": true}}
+		Env:     map[string]string{"PATH": "/bin:/usr/bin:" + dir + "/bin2", "HOME": "/home/me", "NAME": "two words"},
+		Aliases: map[string]string{"ll": "ls -l", "both": "ls | wc"}}
 }
 
 func words(s *Shell, text string) []string {
@@ -71,16 +70,15 @@ func TestFileNames(t *testing.T) {
 func TestLeavesTheRestToAShell(t *testing.T) {
 	s := fixture(t)
 	for text, want := range map[string][2]string{
-		"ls | wc":             {"shell", "a pipe"},
-		"ls > out":            {"shell", "redirection"},
-		"make && make test":   {"shell", "several commands"},
-		"echo $(date)":        {"shell", "command substitution"},
-		"conda activate base": {"shell", "a shell function"},
-		"source x.sh":         {"shell", "a shell command"},
-		"both":                {"shell", "an alias that needs it"},
-		"echo 'open":          {"incomplete", "Missing closing '"},
-		"nosuchprogram x":     {"notFound", "No program called nosuchprogram"},
-		"./notes.txt":         {"notFound", "Not a program (no permission to run it)"},
+		"ls | wc":           {"shell", "a pipe"},
+		"ls > out":          {"shell", "redirection"},
+		"make && make test": {"shell", "several commands"},
+		"echo $(date)":      {"shell", "command substitution"},
+		"source x.sh":       {"shell", "a shell command"},
+		"both":              {"shell", "an alias that needs it"},
+		"echo 'open":        {"incomplete", "Missing closing '"},
+		"nosuchprogram x":   {"notFound", "No program called nosuchprogram"},
+		"./notes.txt":       {"notFound", "Not a program (no permission to run it)"},
 	} {
 		p := s.plan(text)
 		expect(t, [2]string{p.Action, p.Message}, want)
@@ -100,6 +98,9 @@ func TestAliasesAndBuiltins(t *testing.T) {
 	p = s.plan(`./sub\ dir`)
 	expect(t, []any{p.Action, p.Name, p.args}, []any{"builtin", "cd", []string{"./sub dir"}})
 	expect(t, s.plan("export A=1 B=$NAME").args, []string{"A=1", "B=two words"})
+	p = s.plan("alias gs='git status'")
+	expect(t, []any{p.Action, p.Name, p.args}, []any{"builtin", "alias", []string{"gs=git status"}})
+	expect(t, []any{s.set(p).Text, s.plan("gs").Alias}, []any{"Alias gs", "git status"})
 }
 
 func TestCyclesSameNamedPrograms(t *testing.T) {
@@ -131,12 +132,10 @@ func TestSpansCountUTF16(t *testing.T) {
 func TestShellHandsItsStateBack(t *testing.T) {
 	for _, b := range []bridge{{"zsh", "/bin/zsh"}, {"bash", "/bin/bash"}, {"sh", "/bin/sh"}} {
 		dir := t.TempDir()
-		line := "cd /usr && export SWIFT_TEST='a b'; false"
-		if b.name == "zsh" {
-			line = "cd /usr && export SWIFT_TEST='a b' && alias hi='echo hi' && greet() { :; }; false"
-		}
-		path, args, env := b.command(line, dir,
-			map[string]string{"PATH": "/a:/usr/bin:/bin:/a", "HOME": "/var/empty", "ZDOTDIR": "/var/empty", "GIVEN": "1"}, false)
+		// The tab's aliases work inside the shell; the shell's own startup files aren't read.
+		path, args, env := b.command("cd /usr && export SWIFT_TEST='a b'; fail", dir,
+			map[string]string{"PATH": "/a:/usr/bin:/bin:/a", "HOME": "/var/empty", "GIVEN": "1"},
+			map[string]string{"fail": "false", "it's": "skipped"})
 		cmd := &execCmd{path, args, env}
 		if code := cmd.run(); code != 1 {
 			t.Errorf("%s: exit code %d", b.name, code)
@@ -147,8 +146,48 @@ func TestShellHandsItsStateBack(t *testing.T) {
 		}
 		expect(t, []string{snap.cwd, snap.env["SWIFT_TEST"], snap.env["GIVEN"], snap.env["PATH"], snap.env["SWIFTTY_COMMAND"], snap.env["PWD"]},
 			[]string{"/usr", "a b", "1", "/a:/usr/bin:/bin", "", ""})
-		if b.name == "zsh" {
-			expect(t, []any{snap.aliases["hi"], snap.functions["greet"]}, []any{"echo hi", true})
-		}
 	}
+}
+
+func TestStartupFile(t *testing.T) {
+	s := fixture(t)
+	problems := s.readRC(`# a comment
+
+export PATH=/opt/tools/bin:$PATH EDITOR=vi
+export GOPATH=~/go
+LIST=~/a:~/b
+alias gs='git status'  
+alias both
+unset NAME
+ls | wc
+echo "open
+`)
+	expect(t, []string{s.Env["PATH"][:20], s.Env["EDITOR"], s.Env["GOPATH"], s.Env["LIST"], s.Aliases["gs"]},
+		[]string{"/opt/tools/bin:/bin:", "vi", "/home/me/go", "/home/me/a:/home/me/b", "git status"})
+	if _, still := s.Env["NAME"]; still {
+		t.Errorf("unset didn't remove NAME")
+	}
+	expect(t, problems, []string{
+		".swifttyrc line 9: only export, unset, alias, unalias and NAME=value lines work here",
+		`.swifttyrc line 10: Missing closing "`,
+	})
+}
+
+func TestBringsAShellsSetupOver(t *testing.T) {
+	base := map[string]string{"PATH": "/usr/bin:/bin", "HOME": "/home/me", "LANG": "C", "TERM": "xterm"}
+	found := &snapshot{
+		env: map[string]string{"PATH": "/home/me/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin", "HOME": "/home/me", "LANG": "C",
+			"TERM": "dumb", "EDITOR": "nvim", "GOPATH": "/home/me/go", "MSG": "it's", "SSH_AUTH_SOCK": "/x", "ZSH": "/y"},
+		aliases: map[string]string{"ll": "ls -alF", "..": "cd ..", "a b": "skipped", "say": "echo 'hi'"},
+	}
+	text := rcText(base, found, "zsh")
+	s := &Shell{Cwd: "/", Chosen: map[string]string{}, Aliases: map[string]string{}, Env: map[string]string{}}
+	for k, v := range base {
+		s.Env[k] = v
+	}
+	// What was written reads back as what the shell had.
+	expect(t, s.readRC(text), []string(nil))
+	expect(t, []string{s.Env["PATH"], s.Env["EDITOR"], s.Env["GOPATH"], s.Env["MSG"], s.Env["TERM"], s.Env["ZSH"]},
+		[]string{"/home/me/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin", "nvim", "/home/me/go", "it's", "xterm", ""})
+	expect(t, s.Aliases, map[string]string{"ll": "ls -alF", "..": "cd ..", "say": "echo 'hi'"})
 }

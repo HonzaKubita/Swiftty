@@ -10,6 +10,9 @@ struct TerminalWindowView: View {
     @State private var addingHost = false
     @State private var detailWidth: CGFloat = 800
     @State private var showingWelcome = false
+    @State private var startupFile: StartupFile?
+    /// The startup file's sheet is the one-time offer, not something the person asked for.
+    @State private var offeringStartupFile = false
     @State private var sidebar: NavigationSplitViewVisibility = {
         #if DEBUG
         // SWIFTTY_DEBUG_SIDEBAR=hidden: start with the sidebar collapsed.
@@ -54,6 +57,12 @@ struct TerminalWindowView: View {
         .closeConfirmation(state)
         .sheet(isPresented: $addingHost) { AddHostSheet() }
         .sheet(isPresented: $showingWelcome) { OnboardingView() }
+        .sheet(item: $startupFile) { StartupFileSheet(file: $0, dismissTitle: offeringStartupFile ? "Not Now" : "Cancel") }
+        .onReceive(NotificationCenter.default.publisher(for: .showStartupFile)) { _ in
+            guard nsWindow?.isKeyWindow == true, let pane = state?.selectedTab?.pane else { return }
+            offeringStartupFile = false
+            startupFile = StartupFile(pane: pane)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .showWelcome)) { _ in
             if nsWindow?.isKeyWindow == true || app.normalWindowCount <= 1 { showingWelcome = true }
         }
@@ -80,6 +89,16 @@ struct TerminalWindowView: View {
             register()
             if !app.settings.onboardingDone, app.normalWindowCount <= 1 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showingWelcome = true }
+            } else if !app.settings.startupFileOffered {
+                // Someone who used Swiftty while it still read zsh's startup files: offer,
+                // once, to bring that setup over.
+                app.settings.startupFileOffered = true
+                if StartupFile.missingHere {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        offeringStartupFile = true
+                        startupFile = StartupFile()
+                    }
+                }
             }
         }
         .onChange(of: state?.isEmpty) { if state?.isEmpty == true { nsWindow?.close() } }

@@ -88,8 +88,8 @@ enum SSH {
 
     // MARK: The backend on the other machine
 
-    /// Where the backend lives there, under the home folder. The version is in the name,
-    /// so a newer Swiftty installs beside an older one instead of breaking its tabs.
+    /// Where the backend lives there, under the home folder. The version is in the name, so
+    /// installing never writes over a backend that tabs are running on.
     static let backendPath = ".local/share/swiftty/swiftty-backend-" + Backend.version
 
     /// What the other machine is, and whether it has the backend.
@@ -126,12 +126,17 @@ enum SSH {
         return Machine(system: String(fields[0]), machine: String(fields[1]), installedBytes: Int(fields[2]) ?? 0)
     }
 
-    /// Copy a backend to the machine over the shared connection. Returns what went wrong, if anything.
+    /// Copy a backend to the machine over the shared connection, and remove the backends of
+    /// other versions it replaces. (A tab still running on an old one keeps running: the
+    /// system holds a deleted program until it ends.) Returns what went wrong, if anything.
     static func install(_ binary: URL, on destination: String) async -> String? {
         let script = """
         d="$HOME/\((backendPath as NSString).deletingLastPathComponent)"
         f="$HOME/\(backendPath)"
-        mkdir -p "$d" && cat > "$f.new" && chmod 755 "$f.new" && mv -f "$f.new" "$f"
+        mkdir -p "$d" && cat > "$f.new" && chmod 755 "$f.new" && mv -f "$f.new" "$f" || exit 1
+        for old in "$d"/swiftty-backend-*; do
+          [ "$old" = "$f" ] || rm -f "$old"
+        done
         """
         let arguments = options(interactive: false) + ["--", destination, remoteCommand(script)]
         return await Task.detached(priority: .userInitiated) { () -> String? in

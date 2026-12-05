@@ -3,30 +3,36 @@
 // lines, starts programs on pseudo-terminals and lists files for completion. The app
 // talks to it over its standard input and output:
 //
-//	frame = kind (1 byte) + length (4 bytes, big endian) + payload
+//	frame = kind (1 byte) + tab (4 bytes) + length (4 bytes, both big endian) + payload
 //	'J'   a JSON message (requests carry "id", replies "re", events "ev")
 //	'O'   what the running program printed        (backend → app)
 //	'I'   what the user typed for it              (app → backend)
 //
-// One backend serves one tab. When its input closes, it ends what runs and exits.
+// One backend serves every tab the app has on its machine, so a server is reached over
+// one connection however many tabs are open on it. Each tab has a number the app picks:
+// "init" under a new number opens a tab, "close" ends it. Tabs share nothing but the
+// stream. When the backend's input closes, it ends what runs in every tab and exits.
 package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 // Version names the protocol; the app installs the backend on servers under this name.
-const Version = "1"
+const Version = "3"
 
 // Magic starts the stream, so anything a server's login files print first can be skipped.
 const Magic = "\x00SWIFTTY-BACKEND " + Version + "\n"
@@ -50,21 +56,8 @@ type request struct {
 	Value  *string  `json:"value"`
 	Cwd    string   `json:"cwd"`
 	Lang   string   `json:"lang"`
-	Boot   *boot    `json:"boot"`
-}
-
-// boot is the environment a tab starts with: what the user's shell sets up at login.
-// The app keeps the last one per machine and hands it to new tabs, so they start at once.
-type boot struct {
-	Env       map[string]string `json:"env"`
-	Aliases   map[string]string `json:"aliases"`
-	Functions []string          `json:"functions"`
-}
-
-type note struct {
-	Kind  string `json:"kind"` // folder, set, removed, variables, error
-	Text  string `json:"text"`
-	Error bool   `json:"error"`
+	Signal string   `json:"signal"`
+	Path   string   `json:"path"`
 }
 
 type entry struct {
@@ -89,35 +82,139 @@ type message struct {
 	Env      map[string]string `json:"env,omitempty"`
 	LastExit *int              `json:"lastExit,omitempty"`
 	Code     *int              `json:"code,omitempty"`
-	Boot     *boot             `json:"boot,omitempty"`
+	Path     string            `json:"path,omitempty"`
 }
 
 type running struct {
 	cmd      *exec.Cmd
 	master   *os.File
+	keys     *keys
 	viaShell bool
 	stateDir string
 }
 
+// signal stops the running program from outside, whatever it does with its keys:
+// "INT" (as ⌃C would), "TERM" (asks it to end) or "KILL" (ends it, no questions).
+// It goes to the whole session the program leads, and to whatever group holds the
+// terminal (a shell may have put the program in a group of its own).
+func (r *running) signal(name string) {
+	sig, ok := map[string]syscall.Signal{"INT": syscall.SIGINT, "TERM": syscall.SIGTERM, "KILL": syscall.SIGKILL, "HUP": syscall.SIGHUP}[name]
+	if !ok || r.cmd.Process == nil {
+		return
+	}
+	leader := r.cmd.Process.Pid
+	syscall.Kill(-leader, sig)
+	if group := foregroundGroup(r.master); group > 0 && group != leader {
+		syscall.Kill(-group, sig)
+	}
+	if sig == syscall.SIGKILL {
+		// Not only the group: anything that moved to a group of its own still dies.
+		syscall.Kill(leader, sig)
+	}
+}
+
+// keys holds what was typed for a program until the program takes it. One that doesn't
+// read must not hold up the other tabs: their typing comes down the same stream.
+type keys struct {
+	mu      sync.Mutex
+	more    *sync.Cond
+	waiting [][]byte
+	done    bool
+}
+
+func newKeys(to *os.File) *keys {
+	k := &keys{}
+	k.more = sync.NewCond(&k.mu)
+	go func() {
+		for {
+			k.mu.Lock()
+			for len(k.waiting) == 0 && !k.done {
+				k.more.Wait()
+			}
+			if k.done {
+				k.mu.Unlock()
+				return
+			}
+			data := k.waiting[0]
+			k.waiting = k.waiting[1:]
+			k.mu.Unlock()
+			if _, err := to.Write(data); err != nil {
+				return
+			}
+		}
+	}()
+	return k
+}
+
+func (k *keys) put(data []byte) {
+	k.mu.Lock()
+	if !k.done {
+		k.waiting = append(k.waiting, data)
+	}
+	k.mu.Unlock()
+	k.more.Signal()
+}
+
+func (k *keys) end() {
+	k.mu.Lock()
+	k.done, k.waiting = true, nil
+	k.mu.Unlock()
+	k.more.Signal()
+}
+
+// wire is the one stream to the app, which every tab writes its frames to.
+type wire struct {
+	out  io.Writer
+	lock sync.Mutex
+}
+
+func (w *wire) frame(kind byte, tab uint32, payload []byte) {
+	w.lock.Lock()
+	defer w.lock.Unlock()
+	header := [9]byte{kind}
+	binary.BigEndian.PutUint32(header[1:], tab)
+	binary.BigEndian.PutUint32(header[5:], uint32(len(payload)))
+	w.out.Write(header[:])
+	w.out.Write(payload)
+}
+
+// backend is one tab: its folder and variables, and the program running in it.
 type backend struct {
-	out     io.Writer
-	outLock sync.Mutex
+	lang string // the app's locale, for a machine that sets none
+	wire *wire
+	tab  uint32
+	gone atomic.Bool // the app closed the tab: nothing more is said about it
 
 	mu      sync.Mutex // guards everything below
 	shell   Shell
 	bridge  bridge
 	current *running
-	// touched is set once the tab's folder or variables were changed by the user.
-	touched bool
 }
 
 func (b *backend) frame(kind byte, payload []byte) {
-	b.outLock.Lock()
-	defer b.outLock.Unlock()
-	header := [5]byte{kind}
-	binary.BigEndian.PutUint32(header[1:], uint32(len(payload)))
-	b.out.Write(header[:])
-	b.out.Write(payload)
+	if !b.gone.Load() {
+		b.wire.frame(kind, b.tab, payload)
+	}
+}
+
+// typed hands what the user typed to the running program.
+func (b *backend) typed(data []byte) {
+	b.mu.Lock()
+	if b.current != nil {
+		b.current.keys.put(data)
+	}
+	b.mu.Unlock()
+}
+
+// hangUp ends what runs in the tab, as closing a terminal window does.
+func (b *backend) hangUp() {
+	b.gone.Store(true)
+	b.mu.Lock()
+	if b.current != nil && b.current.cmd.Process != nil {
+		syscall.Kill(-b.current.cmd.Process.Pid, syscall.SIGHUP)
+		b.current.master.Close()
+	}
+	b.mu.Unlock()
 }
 
 func (b *backend) send(m message) {
@@ -145,47 +242,59 @@ func main() {
 		os.Stdout.WriteString(Version + "\n")
 		return
 	}
-	b := &backend{out: os.Stdout, bridge: findBridge()}
-	b.shell = Shell{Env: map[string]string{}, Aliases: map[string]string{}, Functions: map[string]bool{}, Chosen: map[string]string{}}
+	out := &wire{out: os.Stdout}
+	shell := findBridge()
+	tabs := map[uint32]*backend{}
 	os.Stdout.WriteString(Magic)
 
 	in := bufio.NewReaderSize(os.Stdin, 64<<10)
 	for {
-		var header [5]byte
+		var header [9]byte
 		if _, err := io.ReadFull(in, header[:]); err != nil {
 			break
 		}
-		payload := make([]byte, binary.BigEndian.Uint32(header[1:]))
+		number := binary.BigEndian.Uint32(header[1:])
+		payload := make([]byte, binary.BigEndian.Uint32(header[5:]))
 		if _, err := io.ReadFull(in, payload); err != nil {
 			break
 		}
+		b := tabs[number]
 		switch header[0] {
 		case 'I':
-			b.mu.Lock()
-			if b.current != nil {
-				b.current.master.Write(payload)
+			if b != nil {
+				b.typed(payload)
 			}
-			b.mu.Unlock()
 		case 'J':
 			var r request
-			if json.Unmarshal(payload, &r) == nil {
+			if json.Unmarshal(payload, &r) != nil {
+				continue
+			}
+			switch {
+			case r.Op == "close":
+				if b != nil {
+					b.hangUp()
+					delete(tabs, number)
+				}
+			case b == nil && r.Op == "init":
+				b = &backend{wire: out, tab: number, bridge: shell}
+				b.shell = Shell{Env: map[string]string{}, Aliases: map[string]string{}, Chosen: map[string]string{}}
+				tabs[number] = b
+				b.handle(r)
+			case b != nil:
 				b.handle(r)
 			}
 		}
 	}
-	// The app is gone (the tab closed, the connection dropped): end what runs, as
-	// closing a terminal window does.
-	b.mu.Lock()
-	if b.current != nil && b.current.cmd.Process != nil {
-		syscall.Kill(-b.current.cmd.Process.Pid, syscall.SIGHUP)
+	// The app is gone (it quit, the connection dropped): end what runs in every tab.
+	for _, b := range tabs {
+		b.hangUp()
 	}
-	b.mu.Unlock()
 }
 
 func (b *backend) handle(r request) {
 	switch r.Op {
 	case "init":
-		go b.start(r)
+		b.start(r)
 	case "plan":
 		b.mu.Lock()
 		p := b.shell.plan(r.Text)
@@ -219,9 +328,14 @@ func (b *backend) handle(r request) {
 			setSize(b.current.master, winsize{r.Rows, r.Cols, r.XPx, r.YPx})
 		}
 		b.mu.Unlock()
+	case "signal":
+		b.mu.Lock()
+		if b.current != nil {
+			b.current.signal(r.Signal)
+		}
+		b.mu.Unlock()
 	case "setenv":
 		b.mu.Lock()
-		b.touched = true
 		if r.Value == nil {
 			delete(b.shell.Env, r.Name)
 		} else if isName(r.Name) {
@@ -233,83 +347,59 @@ func (b *backend) handle(r request) {
 		go b.list(r)
 	case "names":
 		go b.names(r)
-	case "sh":
-		go b.sh(r)
+	case "capture":
+		go b.capture(r)
+	case "read":
+		go b.read(r)
+	case "write":
+		go b.write(r)
+	case "rc":
+		go b.rc(r)
+	case "import":
+		go b.importSetup(r)
+	case "writerc":
+		b.writeRC(r)
+	case "reloadrc":
+		// The startup file changed (another tab saved it): start over from it.
+		b.mu.Lock()
+		if b.current == nil {
+			for _, problem := range b.setUp(b.lang) {
+				b.send(message{Ev: "note", Note: &note{Kind: "error", Text: problem, Error: true}})
+			}
+			b.sendState()
+		}
+		b.mu.Unlock()
 	}
 }
 
-// start reads the user's environment and reports the tab ready.
+// start gives the tab its variables (the machine's own, then the user's startup file)
+// and reports it ready. No shell is started for this.
 func (b *backend) start(r request) {
-	base := map[string]string{}
-	for _, kv := range os.Environ() {
-		if eq := strings.IndexByte(kv, '='); eq > 0 {
-			base[kv[:eq]] = kv[eq+1:]
-		}
-	}
-	base["TERM"] = "xterm-256color"
-	base["COLORTERM"] = "truecolor"
-	base["TERM_PROGRAM"] = "Swiftty"
-	if base["LANG"] == "" && base["LC_ALL"] == "" && r.Lang != "" {
-		base["LANG"] = r.Lang
-	}
-	home := base["HOME"]
-	if home == "" {
-		home, _ = os.UserHomeDir()
-		base["HOME"] = home
-	}
-	if b.bridge.name != "sh" || base["SHELL"] == "" {
-		base["SHELL"] = b.bridge.path
-	}
-	apply := func(env map[string]string, aliases map[string]string, functions map[string]bool) {
-		b.shell.Env, b.shell.Aliases, b.shell.Functions = env, aliases, functions
-	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	problems := b.setUp(r.Lang)
+	home := b.shell.home()
 	b.shell.Cwd = home
 	if info, err := os.Stat(r.Cwd); r.Cwd != "" && err == nil && info.IsDir() {
 		b.shell.Cwd = r.Cwd
 	}
-	early := r.Boot != nil && r.Boot.Env["PATH"] != ""
-	if early {
-		// The app has seen this machine's environment before: the tab is ready now.
-		functions := map[string]bool{}
-		for _, f := range r.Boot.Functions {
-			functions[f] = true
-		}
-		if r.Boot.Aliases == nil {
-			r.Boot.Aliases = map[string]string{}
-		}
-		apply(r.Boot.Env, r.Boot.Aliases, functions)
-		b.sendState()
-		b.send(message{Ev: "ready"})
+	b.sendState()
+	b.send(message{Ev: "ready"})
+	for _, problem := range problems {
+		b.send(message{Ev: "note", Note: &note{Kind: "error", Text: problem, Error: true}})
 	}
-	b.mu.Unlock()
+}
 
-	// Read it from the user's shell (again): startup files may have changed.
-	snap := b.bridge.startupSnapshot(base, home)
-	names := make([]string, 0, len(snap.functions))
-	for f := range snap.functions {
-		names = append(names, f)
+// setUp makes the tab's variables and aliases what a new tab's are. Call with mu held.
+func (b *backend) setUp(lang string) []string {
+	b.lang = lang
+	b.shell.Env = baseEnvironment(lang, b.bridge)
+	b.shell.Aliases = map[string]string{}
+	text, err := os.ReadFile(rcPath(b.shell.home()))
+	if err != nil {
+		return nil
 	}
-	sort.Strings(names)
-	fresh := &boot{Env: map[string]string{}, Aliases: map[string]string{}, Functions: names}
-	for k, v := range snap.env {
-		fresh.Env[k] = v
-	}
-	for k, v := range snap.aliases {
-		fresh.Aliases[k] = v
-	}
-
-	b.mu.Lock()
-	// Not over what the user has done in the tab meanwhile.
-	if !early || (!b.touched && b.current == nil) {
-		apply(snap.env, snap.aliases, snap.functions)
-		b.sendState()
-	}
-	b.send(message{Ev: "boot", Boot: fresh})
-	if !early {
-		b.send(message{Ev: "ready"})
-	}
-	b.mu.Unlock()
+	return b.shell.readRC(string(text))
 }
 
 // run handles a command line. Call with mu held.
@@ -317,7 +407,6 @@ func (b *backend) run(r request) message {
 	if b.current != nil {
 		return message{Result: "refused"}
 	}
-	b.touched = true
 	s := &b.shell
 	text := strings.TrimSpace(r.Text)
 	var p *Plan
@@ -353,7 +442,7 @@ func (b *backend) run(r request) message {
 		if err != nil {
 			return done(note{Kind: "error", Text: err.Error(), Error: true})
 		}
-		path, args, env := b.bridge.command(text, dir, s.Env, false)
+		path, args, env := b.bridge.command(text, dir, s.Env, s.Aliases)
 		return b.spawn(path, args, env, dir, true, r)
 	}
 }
@@ -386,38 +475,11 @@ func (b *backend) builtin(p *Plan, done func(note) message) message {
 			s.PrevCwd, s.Cwd = s.Cwd, path
 		}
 		return done(note{Kind: "folder", Text: s.abbreviated(path)})
-	case "export":
-		if len(p.args) == 0 {
+	case "export", "unset", "alias", "unalias":
+		if p.Name == "export" && len(p.args) == 0 {
 			return message{Result: "variables"}
 		}
-		var names []string
-		for _, arg := range p.args {
-			eq := strings.IndexByte(arg, '=')
-			if eq < 0 {
-				continue
-			}
-			if !isName(arg[:eq]) {
-				return done(note{Kind: "error", Text: arg[:eq] + " can't be a variable's name", Error: true})
-			}
-			s.Env[arg[:eq]] = arg[eq+1:]
-			names = append(names, arg[:eq])
-		}
-		if len(names) == 0 {
-			return done(note{Kind: "set", Text: "Nothing to set"})
-		}
-		return done(note{Kind: "set", Text: "Set " + strings.Join(names, ", ")})
-	case "unset":
-		var known []string
-		for _, name := range p.args {
-			if _, ok := s.Env[name]; ok {
-				delete(s.Env, name)
-				known = append(known, name)
-			}
-		}
-		if len(known) == 0 {
-			return done(note{Kind: "removed", Text: "Nothing to remove"})
-		}
-		return done(note{Kind: "removed", Text: "Removed " + strings.Join(known, ", ")})
+		return done(s.set(p))
 	case "clear":
 		return message{Result: "clear"}
 	case "exit":
@@ -436,9 +498,14 @@ func (b *backend) spawn(path string, args []string, env map[string]string, state
 		}
 		b.shell.LastExit = 126
 		b.sendState()
-		return message{Result: "note", Note: &note{Kind: "error", Text: "Couldn't start " + path + ": " + err.Error(), Error: true}}
+		said := "Couldn't start " + b.shell.abbreviated(path) + ": " + err.Error()
+		if isExecFormat(err) {
+			// Swiftty guesses no interpreter: a script says what runs it.
+			said = b.shell.abbreviated(path) + " is a script that doesn't say what runs it. Start it with a line like #!/bin/sh, or name the program: sh " + b.shell.abbreviated(path)
+		}
+		return message{Result: "note", Note: &note{Kind: "error", Text: said, Error: true}}
 	}
-	run := &running{cmd: cmd, master: master, viaShell: viaShell, stateDir: stateDir}
+	run := &running{cmd: cmd, master: master, keys: newKeys(master), viaShell: viaShell, stateDir: stateDir}
 	b.current = run
 
 	// Everything the program prints goes to the app as it comes.
@@ -488,7 +555,7 @@ func (b *backend) spawn(path string, args []string, env map[string]string, state
 		close(finished)
 		if run.stateDir != "" {
 			if snap := readSnapshot(run.stateDir); snap != nil {
-				b.shell.Env, b.shell.Aliases, b.shell.Functions = snap.env, snap.aliases, snap.functions
+				b.shell.Env = snap.env
 				if info, err := os.Stat(snap.cwd); snap.cwd != "" && snap.cwd != b.shell.Cwd && err == nil && info.IsDir() {
 					b.shell.PrevCwd, b.shell.Cwd = b.shell.Cwd, snap.cwd
 				}
@@ -496,6 +563,7 @@ func (b *backend) spawn(path string, args []string, env map[string]string, state
 			os.RemoveAll(run.stateDir)
 		}
 		b.shell.LastExit = code
+		run.keys.end()
 		b.current = nil
 		b.sendState()
 		b.send(message{Ev: "exit", Code: &code})
@@ -506,9 +574,11 @@ func (b *backend) spawn(path string, args []string, env map[string]string, state
 
 // list answers what is in a folder, for completion.
 func (b *backend) list(r request) {
-	dir := r.Dir
-	if dir == "" {
-		dir = "/"
+	dir := "/"
+	if r.Dir != "" {
+		b.mu.Lock()
+		dir = b.shell.absolute(r.Dir)
+		b.mu.Unlock()
 	}
 	items, err := os.ReadDir(dir)
 	if err != nil {
@@ -559,20 +629,152 @@ func (b *backend) names(r request) {
 	b.reply(r.ID, message{Names: &out})
 }
 
-// sh runs a small script (the plugins' probes) in the tab's folder with its variables.
-func (b *backend) sh(r request) {
+// capture runs a program without a terminal and answers what it printed: how plugins
+// ask the tab's machine things (which branch, which containers). It runs in the tab's
+// folder with its variables; what it prints to its error output is dropped.
+func (b *backend) capture(r request) {
+	failed := 127
+	if len(r.Argv) == 0 {
+		b.reply(r.ID, message{Code: &failed})
+		return
+	}
 	b.mu.Lock()
 	env := map[string]string{}
 	for k, v := range b.shell.Env {
 		env[k] = v
 	}
 	cwd := b.shell.Cwd
+	if r.Dir != "" {
+		cwd = b.shell.absolute(r.Dir)
+	}
+	path := r.Argv[0]
+	if strings.Contains(path, "/") {
+		path = b.shell.absolute(path)
+	} else if found := b.shell.candidates(path, env["PATH"]); len(found) > 0 {
+		path = found[0]
+	} else {
+		path = ""
+	}
 	b.mu.Unlock()
+	if path == "" {
+		b.reply(r.ID, message{Code: &failed})
+		return
+	}
 	env["PWD"] = cwd
-	cmd := exec.Command("/bin/sh", "-c", r.Script)
+	limit := r.Limit
+	if limit <= 0 || limit > 4<<20 {
+		limit = 1 << 20
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, r.Argv[1:]...)
 	cmd.Env = envList(env)
 	cmd.Dir = cwd
-	data, _ := cmd.Output()
-	out := string(data)
+	// Its own group, so a program that outlives the wait goes with its children.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	data, err := cmd.Output()
+	code := 0
+	if err != nil {
+		code = -1
+		if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() >= 0 {
+			code = exit.ExitCode()
+		}
+	}
+	if len(data) > limit {
+		data = data[:limit]
+	}
+	out := strings.ToValidUTF8(string(data), "\uFFFD")
+	b.reply(r.ID, message{Out: &out, Code: &code})
+}
+
+// read answers a text file's contents (up to a megabyte), or nothing when it can't be read.
+func (b *backend) read(r request) {
+	b.mu.Lock()
+	path := b.shell.absolute(r.Path)
+	b.mu.Unlock()
+	file, err := os.Open(path)
+	if err != nil {
+		b.reply(r.ID, message{})
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
+	if err != nil {
+		b.reply(r.ID, message{})
+		return
+	}
+	out := strings.ToValidUTF8(string(data), "\uFFFD")
 	b.reply(r.ID, message{Out: &out})
+}
+
+// write saves a text file for a plugin (its folders are made when missing).
+func (b *backend) write(r request) {
+	b.mu.Lock()
+	path := b.shell.absolute(r.Path)
+	b.mu.Unlock()
+	if r.Path == "" {
+		b.reply(r.ID, message{Result: "refused"})
+		return
+	}
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.WriteFile(path, []byte(r.Text), 0o644); err != nil {
+		b.reply(r.ID, message{Result: "refused", Note: &note{Kind: "error", Text: err.Error(), Error: true}})
+		return
+	}
+	b.reply(r.ID, message{Result: "written", Path: path})
+}
+
+// rc answers the startup file as it is (nothing when there is none), where it lives,
+// and the shell whose setup could be brought over.
+func (b *backend) rc(r request) {
+	b.mu.Lock()
+	path := rcPath(b.shell.home())
+	shell := loginShell(b.shell.Env)
+	b.mu.Unlock()
+	m := message{Path: path, Shell: shell.name}
+	if data, err := os.ReadFile(path); err == nil {
+		out := string(data)
+		m.Out = &out
+	}
+	b.reply(r.ID, m)
+}
+
+// importSetup reads what the user's zsh or bash sets up at login, once, and answers it
+// as a startup file for Swiftty. Nothing is written: the app shows it first.
+func (b *backend) importSetup(r request) {
+	b.mu.Lock()
+	base := baseEnvironment(b.lang, b.bridge)
+	b.mu.Unlock()
+	shell := loginShell(base)
+	if shell.name == "" {
+		b.reply(r.ID, message{})
+		return
+	}
+	found := shell.importSnapshot(base, base["HOME"])
+	if found == nil {
+		b.reply(r.ID, message{Shell: shell.name})
+		return
+	}
+	out := rcText(base, found, shell.name)
+	b.reply(r.ID, message{Shell: shell.name, Out: &out})
+}
+
+// writeRC saves the startup file and makes the tab what a new tab would now be.
+func (b *backend) writeRC(r request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	path := rcPath(b.shell.home())
+	if err := os.WriteFile(path, []byte(r.Text), 0o644); err != nil {
+		b.reply(r.ID, message{Result: "note", Note: &note{Kind: "error", Text: "Couldn't write " + b.shell.abbreviated(path) + ": " + err.Error(), Error: true}})
+		return
+	}
+	problems := b.setUp(b.lang)
+	b.sendState()
+	m := message{Result: "written", Path: path}
+	if len(problems) > 0 {
+		m.Note = &note{Kind: "error", Text: strings.Join(problems, "\n"), Error: true}
+	}
+	b.reply(r.ID, m)
 }
