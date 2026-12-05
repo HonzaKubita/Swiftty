@@ -239,22 +239,32 @@ struct PromptBar: View {
     @Bindable var controller: PromptController
     @State private var barWidth: CGFloat = 600
 
+    /// How the bar makes room for the argument hints.
+    static let hintAnimation: Animation = {
+        #if DEBUG
+        // SWIFTTY_DEBUG_SLOW: slow enough to capture frame by frame.
+        if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SLOW"] != nil { return .linear(duration: 3) }
+        #endif
+        return .snappy(duration: 0.18)
+    }()
+
+    /// Space between the bar's rows.
+    static let rowSpacing: CGFloat = 8
+
     /// Where the text field starts inside the bar: padding + chevron + spacing.
     static let fieldInset: CGFloat = 14 + 11 + 8
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             ContextChips(pane: pane)
+                .padding(.bottom, Self.rowSpacing)
             if let running = pane.runningCommand, pane.shellState == .running {
                 RunningRow(command: running)
             } else {
                 // Above the command line, so the line itself never moves when hints come and
                 // go: the bar grows upward.
-                if let help = controller.argumentHelp {
-                    ArgumentHelpRow(help: help)
-                        .padding(.leading, Self.fieldInset - 14)
-                        .transition(.opacity)
-                }
+                HintSlot(help: controller.argumentHelp)
+                    .padding(.leading, Self.fieldInset - 14)
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
@@ -265,7 +275,6 @@ struct PromptBar: View {
                 }
             }
         }
-        .animation(.snappy(duration: 0.15), value: controller.argumentHelp != nil)
         .onChange(of: pane.context) { controller.refreshPlan() }
         .onChange(of: pane.status) { controller.refreshPlan() }
         .padding(.horizontal, 14)
@@ -285,6 +294,9 @@ struct PromptBar: View {
         .animation(.snappy(duration: 0.25), value: pane.shellState)
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+        // On the whole bar, outline included: it grows upward as one piece, so the command
+        // line at its bottom stays exactly where it is while the pills rise.
+        .animation(Self.hintAnimation, value: controller.argumentHelp != nil)
     }
 }
 
@@ -339,12 +351,37 @@ extension StatusPill.Tint {
     }
 }
 
-/// Under the prompt: the command laid out as chips, one per argument. Arguments already
+/// The room the argument hints take in the prompt bar. It is always there, zero tall
+/// without a hint, and opens upward: the hint row is pinned to its bottom edge, right
+/// above the command line, so it is uncovered in place instead of sliding across the line.
+struct HintSlot: View {
+    let help: CompletionEngine.ArgumentHelp?
+    /// The last hint, kept so it can fade out as the slot closes.
+    @State private var last: CompletionEngine.ArgumentHelp?
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            if let shown = help ?? last {
+                ArgumentHelpRow(help: shown)
+                    .padding(.bottom, PromptBar.rowSpacing)
+                    .opacity(help == nil ? 0 : 1)
+            }
+        }
+        .frame(height: help == nil ? 0 : ArgumentHelpRow.height + PromptBar.rowSpacing, alignment: .bottomLeading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipped()
+        .onChange(of: help, initial: true) { if let help { last = help } }
+    }
+}
+
+/// Above the command line: the command laid out as chips, one per argument. Arguments already
 /// typed show their value, the one being typed is lit, the ones to come are outlined
 /// (dashed when they can be left out), and a line says what the current one is.
 /// Comes from the plugins' argument hints.
 struct ArgumentHelpRow: View {
     let help: CompletionEngine.ArgumentHelp
+
+    static let height: CGFloat = 24
 
     var body: some View {
         HStack(spacing: 6) {
@@ -371,7 +408,7 @@ struct ArgumentHelpRow: View {
             }
             Spacer(minLength: 0)
         }
-        .frame(height: 24)
+        .frame(height: Self.height)
         .animation(.snappy(duration: 0.22), value: help)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Arguments: \(help.signature)" + (help.summary.map { ". " + $0 } ?? ""))
