@@ -10,9 +10,28 @@ struct TerminalWindowView: View {
     @State private var addingHost = false
     @State private var detailWidth: CGFloat = 800
     @State private var showingWelcome = false
+    @State private var sidebar: NavigationSplitViewVisibility = {
+        #if DEBUG
+        // SWIFTTY_DEBUG_SIDEBAR=hidden: start with the sidebar collapsed.
+        if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SIDEBAR"] == "hidden" { return .detailOnly }
+        #endif
+        return .all
+    }()
+
+    /// The width the tab strip may take in the toolbar. With the sidebar collapsed, the
+    /// window's buttons and the sidebar button sit in the same toolbar and need their room:
+    /// a strip wider than what is left gets moved into the toolbar's overflow menu whole.
+    private var tabStripWidth: CGFloat {
+        #if DEBUG
+        if let reserve = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_STRIP_RESERVE"].flatMap(Double.init) {
+            return max(300, detailWidth - 48 - (sidebar == .detailOnly ? reserve : 0))
+        }
+        #endif
+        return max(300, detailWidth - 48 - (sidebar == .detailOnly ? 140 : 0))
+    }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $sidebar) {
             if let state {
                 TabsSidebar(state: state, addingHost: $addingHost)
                     .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
@@ -23,7 +42,7 @@ struct TerminalWindowView: View {
                 .toolbar {
                     if let state, !state.tabs.isEmpty {
                         ToolbarItem(placement: .principal) {
-                            TabStrip(state: state, width: max(300, detailWidth - 48))
+                            TabStrip(state: state, width: tabStripWidth)
                         }
                         .sharedBackgroundVisibility(.hidden)
                     }
@@ -281,11 +300,9 @@ struct TabsSidebar: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            HStack {
-                HostsMenu(state: state, addingHost: $addingHost)
-                Spacer()
-            }
-            .padding(10)
+            HostsMenu(state: state, addingHost: $addingHost)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 10)
         }
     }
 }
@@ -328,6 +345,13 @@ struct HostsMenu: View {
     @Environment(AppModel.self) private var app
     @Environment(\.openWindow) private var openWindow
 
+    /// What there is besides this Mac.
+    private var summary: String {
+        let others = app.hosts.filter { !$0.isLocal }.count
+        // Short: the sidebar can be 200 points wide.
+        return others == 0 ? "This Mac" : "This Mac + \(others) over ssh"
+    }
+
     var body: some View {
         Menu {
             Section("New Tab On") {
@@ -349,12 +373,37 @@ struct HostsMenu: View {
                 Button("Remove \(host.name)", systemImage: "trash", role: .destructive) { app.removeHost(host) }
             }
         } label: {
-            Label("Hosts", systemImage: "server.rack")
+            HStack(spacing: 9) {
+                Image(systemName: "server.rack")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tint)
+                    .frame(width: 26, height: 26)
+                    .background(.tint.opacity(0.16), in: .circle)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Hosts")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Text(summary)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.leading, 7)
+            .padding(.trailing, 11)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .contentShape(.rect(cornerRadius: 14))
+            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 14))
         }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .buttonStyle(.glass)
-        .fixedSize()
-        .help("Tabs and windows on other machines, over ssh")
+        .help("Open tabs and windows on other machines, over ssh")
     }
 }
 
