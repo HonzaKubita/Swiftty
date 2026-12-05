@@ -96,8 +96,15 @@ enum SSH {
     struct Machine: Equatable {
         var system: String      // uname -s
         var machine: String     // uname -m
-        /// Size of the installed backend, 0 when there is none.
-        var installedBytes: Int
+        /// What tells the installed backend from another build: the SHA-256 of its file, or
+        /// its size in bytes on a machine with no tool to work that out. Empty when there is none.
+        var installed: String
+
+        /// True when the backend there is this file, byte for byte (as far as can be told).
+        func has(_ binary: URL) -> Bool {
+            guard !installed.isEmpty, let data = try? Data(contentsOf: binary, options: .mappedIfSafe) else { return false }
+            return installed == PluginScript.digest(of: data) || installed == String(data.count)
+        }
 
         var platform: String? { Backend.platform(system: system, machine: machine) }
         var description: String { system + " " + machine }
@@ -106,8 +113,11 @@ enum SSH {
     /// Prints what the machine is in an escape sequence terminals don't show.
     private static let detectScript = """
     f="$HOME/\(backendPath)"
-    n=0
-    [ -x "$f" ] && n=$(wc -c < "$f" | tr -d ' ')
+    n=
+    if [ -x "$f" ]; then
+      n=$( (sha256sum "$f" || shasum -a 256 "$f") 2>/dev/null | cut -d' ' -f1)
+      [ -n "$n" ] || n=$(wc -c < "$f" | tr -d ' ')
+    fi
     printf '\\033]7337;swiftty-host;%s;%s;%s\\007' "$(uname -s)" "$(uname -m)" "$n"
     """
 
@@ -123,7 +133,7 @@ enum SSH {
               let end = text.range(of: "\u{07}", range: start.upperBound..<text.endIndex) else { return nil }
         let fields = text[start.upperBound..<end.lowerBound].split(separator: ";", omittingEmptySubsequences: false)
         guard fields.count == 3, !fields[0].isEmpty else { return nil }
-        return Machine(system: String(fields[0]), machine: String(fields[1]), installedBytes: Int(fields[2]) ?? 0)
+        return Machine(system: String(fields[0]), machine: String(fields[1]), installed: String(fields[2]))
     }
 
     /// Copy a backend to the machine over the shared connection, and remove the backends of

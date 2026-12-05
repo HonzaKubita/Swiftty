@@ -70,6 +70,8 @@ struct OnboardingView: View {
     private func finish() {
         app.settings.onboardingDone = true
         app.settings.startupFileOffered = true
+        // Someone new has nothing to catch up on.
+        app.settings.notesSeenFor = ReleaseNotes.current
         startupFile?.close()
         dismiss()
     }

@@ -50,10 +50,19 @@ private struct ScrollingOutput: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = FindingScrollView()
         scroll.drawsBackground = false
-        scroll.hasHorizontalScroller = false
-        guard let view = scroll.documentView as? NSTextView else { return scroll }
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        // A text view that answers ⌘F itself.
+        let view = FindingTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        view.minSize = .zero
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = [.width]
+        view.textContainer?.widthTracksTextView = true
+        scroll.documentView = view
         view.isEditable = false
         view.isSelectable = true
         view.drawsBackground = false

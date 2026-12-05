@@ -17,7 +17,8 @@ type Shell struct {
 	Env      map[string]string
 	Aliases  map[string]string
 	LastExit int
-	// Chosen says which program a name means when the PATH has several (Option-Tab).
+	// Chosen says what a name means when it can mean several things (Option-Tab): "alias",
+	// "builtin", or a program's path.
 	Chosen map[string]string
 }
 
@@ -76,16 +77,20 @@ type Plan struct {
 	Globbed int      `json:"globbed,omitempty"`
 	Names   []string `json:"names,omitempty"`
 	Spans   []Span   `json:"spans"`
-	// Every program with this name on the PATH, and which one will run.
+	// Everything the command's name can mean ("alias", "builtin", or a program's path),
+	// and which of them will run.
 	Choices []string `json:"choices,omitempty"`
 	Choice  int      `json:"choice"`
 
 	args   []string
 	env    map[string]string
 	assign map[string]string
+	cycles string // the name whose meaning Option-Tab changes
 }
 
-var builtins = map[string]bool{"cd": true, "export": true, "unset": true, "alias": true, "unalias": true, "exit": true, "clear": true}
+var builtins = map[string]bool{"cd": true, "export": true, "unset": true, "alias": true, "unalias": true, "exit": true, "clear": true,
+	// The app's own text editor and its viewer (images, video, PDF, Markdown…).
+	"edit": true, "view": true}
 
 // The built-in commands that only change what the shell knows: the startup file's lines.
 var settings = map[string]bool{"export": true, "unset": true, "alias": true, "unalias": true}
@@ -481,27 +486,6 @@ func (s *Shell) planExpanding(text string, expanded map[string]bool) *Plan {
 
 	name := command.text
 	p.Name = name
-	typedPlainly := string(chars[command.start:command.end]) == name
-	if typedPlainly {
-		// An alias stands for the start of another line: plan that one.
-		if value, ok := s.Aliases[name]; ok && !expanded[name] && len(expanded) < 8 {
-			line := string(chars[:command.start]) + value + string(chars[command.end:])
-			expanded[name] = true
-			sub := s.planExpanding(line, expanded)
-			sub.Spans = p.Spans
-			if sub.Alias == "" {
-				sub.Alias = value
-			}
-			if sub.Action == "shell" {
-				sub.Message = "an alias that needs it"
-			}
-			return sub
-		}
-		if shellWords[name] {
-			p.Action, p.Message = "shell", "a shell command"
-			return p
-		}
-	}
 
 	// File names for * and ?.
 	for _, w := range rest[1:] {
@@ -516,10 +500,6 @@ func (s *Shell) planExpanding(text string, expanded map[string]bool) *Plan {
 	}
 	p.Argc = len(p.args)
 
-	if typedPlainly && builtins[name] {
-		p.Action = "builtin"
-		return p
-	}
 	env := map[string]string{}
 	for k, v := range s.Env {
 		env[k] = v
@@ -546,26 +526,69 @@ func (s *Shell) planExpanding(text string, expanded map[string]bool) *Plan {
 		}
 		return p
 	}
-	p.Choices = s.candidates(name, env["PATH"])
-	if len(p.Choices) == 0 {
-		p.Choices = nil
+
+	// Everything the name can mean, in the order it is tried: an alias, Swiftty's own
+	// command, then the programs called that in the PATH's folders. The first runs,
+	// unless another was picked for the tab (Option-Tab moves on to the next).
+	var meanings []string
+	if _, ok := s.Aliases[name]; ok && !expanded[name] && len(expanded) < 8 {
+		meanings = append(meanings, meansAlias)
+	}
+	if len(meanings) == 0 && shellWords[name] {
+		p.Action, p.Message = "shell", "a shell command"
+		return p
+	}
+	if builtins[name] {
+		meanings = append(meanings, meansBuiltin)
+	}
+	meanings = append(meanings, s.candidates(name, env["PATH"])...)
+	if len(meanings) == 0 {
 		p.Action, p.Message = "notFound", "No program called "+name
 		return p
 	}
-	for i, c := range p.Choices {
-		if c == s.Chosen[name] {
-			p.Choice = i
+	choice := 0
+	for i, m := range meanings {
+		if m == s.Chosen[name] {
+			choice = i
 		}
 	}
-	p.Action, p.Path = "run", p.Choices[p.Choice]
-	return p
+	out := p
+	switch meanings[choice] {
+	case meansAlias:
+		// An alias stands for the start of another line: plan that one.
+		value := s.Aliases[name]
+		line := string(chars[:command.start]) + value + string(chars[command.end:])
+		expanded[name] = true
+		out = s.planExpanding(line, expanded)
+		out.Spans = p.Spans
+		if out.Alias == "" {
+			out.Alias = value
+		}
+		if out.Action == "shell" {
+			out.Message = "an alias that needs it"
+		}
+	case meansBuiltin:
+		p.Action = "builtin"
+	default:
+		p.Action, p.Path = "run", meanings[choice]
+	}
+	if len(meanings) > 1 {
+		out.Choices, out.Choice, out.cycles = meanings, choice, name
+	}
+	return out
 }
 
-// cycle makes the next program with the line's command name the one that runs.
+// What a name can mean besides a program (whose meaning is its path).
+const (
+	meansAlias   = "alias"
+	meansBuiltin = "builtin"
+)
+
+// cycle makes the next thing the line's command name can mean the one that runs.
 func (s *Shell) cycle(text string) *Plan {
 	p := s.plan(text)
-	if p.Action == "run" && len(p.Choices) > 1 {
-		s.Chosen[p.Name] = p.Choices[(p.Choice+1)%len(p.Choices)]
+	if len(p.Choices) > 1 && p.cycles != "" {
+		s.Chosen[p.cycles] = p.Choices[(p.Choice+1)%len(p.Choices)]
 		p = s.plan(text)
 	}
 	return p

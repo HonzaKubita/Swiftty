@@ -33,7 +33,7 @@
 - **Long output stays manageable.** A block shows the end of a long output; **Show All** (<kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> for the last command) opens all of it, up to 50,000 lines, in a scrolling view with Find.
 - **Hints for what comes next.** As you type a command, its arguments appear above the command line as chips: the ones you have filled in show their value, the one you are on is lit with a line saying what it is, and the ones to come are outlined.
 - **Completions as you type.** After a command, matching files and folders appear right away. <kbd>Tab</kbd> moves through them, <kbd>Return</kbd> uses one, and <kbd>Return</kbd> with nothing picked runs the command. Grey inline suggestions come from your history; <kbd>→</kbd> accepts them.
-- **Pick between programs with the same name.** When your PATH holds two `python3`, the prompt shows which one will run, and <kbd>⌥</kbd> <kbd>Tab</kbd> switches to the next for that tab.
+- **Pick what a name means.** When your PATH holds two `python3`, or a name is both Swiftty's own command and a program (`view`), the prompt shows which one will run, and <kbd>⌥</kbd> <kbd>Tab</kbd> switches to the next for that tab.
 - **Variables as a list.** <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> shows the tab's environment in a filterable list; <kbd>Return</kbd> edits one in the prompt.
 - **Fast, faithful terminal.** Full-screen programs like `vim`, `htop`, and `less` get a GPU-drawn terminal powered by Ghostty's terminal engine.
 - **The same on your servers.** Over ssh, Swiftty can put its small backend on a Linux or macOS server, and tabs there get the same prompt, blocks and completions. The sidebar groups tabs by machine.
@@ -65,7 +65,7 @@ Swiftty keeps itself up to date: it checks for new versions automatically and in
 | --- | --- |
 | <kbd>Return</kbd> | Run the line |
 | <kbd>⌘</kbd> <kbd>Return</kbd> | Run the line in zsh |
-| <kbd>⌥</kbd> <kbd>Tab</kbd> | Use the next program with the same name |
+| <kbd>⌥</kbd> <kbd>Tab</kbd> | Use the next thing the command's name means (alias, Swiftty's own, each program) |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Show the tab's variables |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> | Show all of the last command's output |
 | <kbd>⌘</kbd> <kbd>T</kbd> | New tab |
@@ -93,7 +93,10 @@ Swiftty's own command language is small on purpose:
 | `*.log`, `file?.txt` | File names are matched. |
 | `NAME=value command` | The variable is set for that one command. `NAME=value` alone sets it for the tab. |
 | `cd`, `export`, `unset`, `alias`, `unalias`, `clear`, `exit` | Swiftty does these itself. A folder's path by itself goes there. |
+| `edit notes.txt` | Opens the file in Swiftty's own editor, over the tab: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>F</kbd> finds, <kbd>Esc</kbd> closes. A file that isn't there yet is made when you save. |
+| `view photo.jpg` | Shows a file in Swiftty's own viewer: images, film and sound, PDFs and office documents; Markdown as a formatted page; CSV as a table you can sort; other text as text. A text file can be switched to the editor and back. |
 | `ll`, `gst` | Your aliases (from `~/.swifttyrc`, or made with `alias`) are expanded. |
+| <kbd>⌥</kbd> <kbd>Tab</kbd> | When a name means several things (an alias, Swiftty's own command, programs of that name in different folders), the prompt says which one will run, and <kbd>⌥</kbd> <kbd>Tab</kbd> moves to the next. The choice stays for the tab. |
 | `ls \| wc -l`, `make && make test`, `cmd > file`, `$(…)`, `for …`, `source …` | The whole line runs in zsh, marked with a **zsh** badge. |
 
 When a line runs in zsh, it starts with the tab's folder, variables and aliases, and when it ends, zsh's folder and

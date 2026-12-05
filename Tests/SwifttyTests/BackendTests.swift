@@ -149,6 +149,48 @@ struct BackendTests {
         backend.close()
     }
 
+    @Test func filesOpenInTheEditorAndTheViewer() async throws {
+        let (backend, listener, home) = try start(cwd: "/")
+        await listener.wait { listener.messages.contains { $0.ev == "ready" } }
+        try Data("# Title\n".utf8).write(to: home.appendingPathComponent("notes.md"))
+        try Data([0xff, 0x00, 0x01]).write(to: home.appendingPathComponent("picture"))
+        func run(_ line: String) async -> BackendMessage? { await backend.ask(BackendRequest(op: "run", text: line, cols: 80, rows: 24)) }
+        // Both are Swiftty's own commands and hand the app the file's place and text.
+        #expect(await backend.ask(BackendRequest(op: "plan", text: "edit ~/notes.md"))?.plan?.action == "builtin")
+        let shown = await run("view ~/notes.md")
+        #expect(shown?.result == "view" && shown?.path == home.path + "/notes.md" && shown?.out == "# Title\n" && shown?.size == 8)
+        // The viewer takes what isn't text too, and fetches its bytes piece by piece.
+        let picture = await run("view ~/picture")
+        #expect(picture?.result == "view" && picture?.out == nil && picture?.size == 3)
+        let piece = await backend.ask(BackendRequest(op: "bytes", limit: 2, path: home.path + "/picture", offset: 1))
+        #expect(piece?.bytes == Data([0x00, 0x01]))
+        #expect(await backend.ask(BackendRequest(op: "bytes", path: home.path + "/picture", offset: 3))?.bytes?.isEmpty == true)
+        #expect(await backend.ask(BackendRequest(op: "bytes", path: home.path + "/nothing"))?.result == "refused")
+        let opened = await run("edit ~/notes.md")
+        #expect(opened?.result == "edit" && opened?.out == "# Title\n")
+        // A file that isn't there opens empty in the editor, and is made by saving.
+        let new = await run("edit ~/new.txt")
+        #expect(new?.result == "edit" && new?.path == home.path + "/new.txt" && new?.out == nil)
+        #expect(!FileManager.default.fileExists(atPath: home.path + "/new.txt"))
+        #expect(await backend.ask(BackendRequest(op: "write", text: "hello\n", path: home.path + "/new.txt"))?.result == "written")
+        #expect(try String(contentsOfFile: home.path + "/new.txt", encoding: .utf8) == "hello\n")
+        // What can't be opened is said.
+        #expect(await run("view ~/nothing.md")?.note?.text == "No file at ~/nothing.md")
+        #expect(await run("edit ~")?.note?.text == "~ is a folder")
+        #expect(await run("edit ~/picture")?.note?.text == "~/picture isn't a text file")
+        #expect(await run("edit ~/no/such/folder/x")?.note?.text == "No folder at ~/no/such/folder")
+        #expect(await run("edit")?.note?.error == true && listener.messages.last { $0.ev == "state" }?.lastExit == 1)
+        // Option-Tab moves from Swiftty's own command to a program of the same name.
+        try Data("#!/bin/sh\necho the program\n".utf8).write(to: home.appendingPathComponent("view"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: home.path + "/view")
+        _ = await run("export PATH=$HOME:$PATH")
+        let first = await backend.ask(BackendRequest(op: "plan", text: "view x"))?.plan
+        #expect(first?.action == "builtin" && first?.choices?.prefix(2) == ["builtin", home.path + "/view"])
+        let second = await backend.ask(BackendRequest(op: "cycle", text: "view x"))?.plan
+        #expect(second?.action == "run" && second?.path == home.path + "/view" && second?.choice == 1)
+        backend.close()
+    }
+
     @Test func aScriptMustSayWhatRunsIt() async throws {
         let (backend, listener, home) = try start(cwd: "/")
         await listener.wait { listener.messages.contains { $0.ev == "ready" } }

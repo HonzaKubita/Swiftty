@@ -171,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? await Task.sleep(for: .seconds(3)); log("after cmd-W")
             }
         }
+        DebugDriver.start(model: model)
         // SWIFTTY_DEBUG_STARTUP_FILE=<seconds>: choose Shell › Startup File… after that long.
         if let after = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_STARTUP_FILE"].flatMap(Double.init) {
             Task { @MainActor in
@@ -321,6 +322,7 @@ struct SwifttyCommands: Commands {
             .disabled(!model.settings.quickTerminalEnabled)
         }
         CommandGroup(replacing: .help) {
+            Button("What's New in Swiftty") { NotificationCenter.default.post(name: .showWhatsNew, object: nil) }
             Button("Welcome to Swiftty") { NotificationCenter.default.post(name: .showWelcome, object: nil) }
         }
         CommandMenu("Shell") {

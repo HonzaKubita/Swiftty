@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds Swiftty.app (with its Go backend), signs it with Developer ID, has Apple notarize it, staples
 # the ticket, packs the installer disk image, signs the zip update for Sparkle,
-# writes appcast.xml, and publishes a GitHub release with all three.
+# writes appcast.xml, and publishes a GitHub release with all three. The version's section
+# of RELEASE_NOTES.md goes into the update window, the app's What's New and the release.
 #
 # Signing and notarization use the Apple ID signed into Xcode (Settings › Accounts),
 # so no passwords are needed here. The Sparkle update key lives in your login
@@ -24,6 +25,11 @@ DIST="$ROOT/dist"
 ZIP="$DIST/Swiftty-$VERSION.zip"   # what Sparkle updates from
 DMG="$DIST/Swiftty-$VERSION.dmg"   # what people download
 SPARKLE_BIN="$ROOT/.build/artifacts/sparkle/Sparkle/bin"
+
+# What changed, for the people who get this version: RELEASE_NOTES.md must have a section
+# for it. Checked first, so a release without notes stops before anything is built.
+NOTES_MARKDOWN="$("$ROOT/scripts/release-notes.py" "$VERSION")"
+NOTES_HTML="$("$ROOT/scripts/release-notes.py" "$VERSION" --html)"
 
 rm -rf "$OUT"
 mkdir -p "$OUT" "$DIST"
@@ -122,7 +128,10 @@ cat > "$DIST/appcast.xml" <<EOF
       <sparkle:version>$BUILD_NUMBER</sparkle:version>
       <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>27.0</sparkle:minimumSystemVersion>
-      <sparkle:releaseNotesLink>https://github.com/$REPO/releases/tag/v$VERSION</sparkle:releaseNotesLink>
+      <sparkle:fullReleaseNotesLink>https://github.com/$REPO/releases</sparkle:fullReleaseNotesLink>
+      <description><![CDATA[
+$NOTES_HTML
+      ]]></description>
       <enclosure url="$URL" type="application/octet-stream" $SIGNATURE_ATTRS/>
     </item>
   </channel>
@@ -131,7 +140,6 @@ EOF
 
 echo "› Built $DMG, $ZIP and $DIST/appcast.xml"
 if [ "${PUBLISH:-1}" = "1" ]; then
-    NOTES="${NOTES:-Swiftty $VERSION}"
-    gh release create "v$VERSION" "$DMG" "$ZIP" "$DIST/appcast.xml" --repo "$REPO" --title "Swiftty $VERSION" --notes "$NOTES"
+    gh release create "v$VERSION" "$DMG" "$ZIP" "$DIST/appcast.xml" --repo "$REPO" --title "Swiftty $VERSION" --notes "${NOTES:-$NOTES_MARKDOWN}"
     echo "› Published https://github.com/$REPO/releases/tag/v$VERSION"
 fi

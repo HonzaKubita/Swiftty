@@ -143,6 +143,13 @@ final class BackendLink: @unchecked Sendable {
                     bytes += length
                 case UInt8(ascii: "J"):
                     if let message = try? JSONDecoder().decode(BackendMessage.self, from: payload) { events.append((tab, .message(message))) }
+                case UInt8(ascii: "B") where payload.count >= 4:
+                    // A stretch of a file: the id of the request that asked, then the bytes as they are.
+                    var message = BackendMessage()
+                    message.re = payload.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+                    message.result = "bytes"
+                    message.bytes = payload.dropFirst(4)
+                    events.append((tab, .message(message)))
                 default:
                     break
                 }

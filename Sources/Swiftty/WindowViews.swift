@@ -11,6 +11,8 @@ struct TerminalWindowView: View {
     @State private var detailWidth: CGFloat = 800
     @State private var showingWelcome = false
     @State private var startupFile: StartupFile?
+    /// The version whose notes the What's New sheet shows.
+    @State private var whatsNew: String?
     /// The startup file's sheet is the one-time offer, not something the person asked for.
     @State private var offeringStartupFile = false
     @State private var sidebar: NavigationSplitViewVisibility = {
@@ -58,6 +60,12 @@ struct TerminalWindowView: View {
         .sheet(isPresented: $addingHost) { AddHostSheet() }
         .sheet(isPresented: $showingWelcome) { OnboardingView() }
         .sheet(item: $startupFile) { StartupFileSheet(file: $0, dismissTitle: offeringStartupFile ? "Not Now" : "Cancel") }
+        .sheet(isPresented: Binding(get: { whatsNew != nil }, set: { if !$0 { whatsNew = nil } }), onDismiss: offerStartupFile) {
+            WhatsNewView(notes: .carried, version: whatsNew ?? ReleaseNotes.current)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showWhatsNew)) { _ in
+            if nsWindow?.isKeyWindow == true || app.normalWindowCount <= 1 { whatsNew = ReleaseNotes.current }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .showStartupFile)) { _ in
             guard nsWindow?.isKeyWindow == true, let pane = state?.selectedTab?.pane else { return }
             offeringStartupFile = false
@@ -89,21 +97,30 @@ struct TerminalWindowView: View {
             register()
             if !app.settings.onboardingDone, app.normalWindowCount <= 1 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showingWelcome = true }
-            } else if !app.settings.startupFileOffered {
-                // Someone who used Swiftty while it still read zsh's startup files: offer,
-                // once, to bring that setup over.
-                app.settings.startupFileOffered = true
-                if StartupFile.missingHere {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        offeringStartupFile = true
-                        startupFile = StartupFile()
-                    }
-                }
+            } else if let unseen = ReleaseNotes.carried.unseen(current: ReleaseNotes.current, seen: app.settings.notesSeenFor) {
+                // The app was updated: say what changed, once. (Then the startup file, if that is due too.)
+                app.settings.notesSeenFor = ReleaseNotes.current
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { whatsNew = unseen.number }
+            } else {
+                if app.settings.onboardingDone { app.settings.notesSeenFor = ReleaseNotes.current }
+                offerStartupFile()
             }
         }
         .onChange(of: state?.isEmpty) { if state?.isEmpty == true { nsWindow?.close() } }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             if let w = note.object as? NSWindow, w === nsWindow { app.windowClosed(w) }
+        }
+    }
+
+    /// Someone who used Swiftty while it still read zsh's startup files: offer, once, to
+    /// bring that setup over.
+    private func offerStartupFile() {
+        guard app.settings.onboardingDone, !app.settings.startupFileOffered else { return }
+        app.settings.startupFileOffered = true
+        guard StartupFile.missingHere else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            offeringStartupFile = true
+            startupFile = StartupFile()
         }
     }
 

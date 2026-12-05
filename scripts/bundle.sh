@@ -23,6 +23,8 @@ cp "$BIN/Swiftty" "$APP/Contents/MacOS/Swiftty"
 mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources/backend"
 cp "$ROOT"/build/backend/swiftty-backend-darwin-* "$APP/Contents/Helpers/"
 cp "$ROOT"/build/backend/swiftty-backend-linux-* "$APP/Contents/Resources/backend/"
+# What changed in each version, for the app's What's New.
+cp "$ROOT/RELEASE_NOTES.md" "$APP/Contents/Resources/"
 # The plugins a new install starts with. Their sources live in the swiftty-plugins
 # repository, like every plugin's; the app carries a copy and puts it into the user's
 # Plugins folder on first launch. SWIFTTY_PLUGINS_REPO names a checkout (default: the

@@ -7,6 +7,7 @@
 //	'J'   a JSON message (requests carry "id", replies "re", events "ev")
 //	'O'   what the running program printed        (backend → app)
 //	'I'   what the user typed for it              (app → backend)
+//	'B'   a stretch of a file's bytes, after the id of the request that asked (backend → app)
 //
 // One backend serves every tab the app has on its machine, so a server is reached over
 // one connection however many tabs are open on it. Each tab has a number the app picks:
@@ -16,6 +17,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -24,11 +26,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // Version names the protocol; the app installs the backend on servers under this name.
@@ -58,6 +62,7 @@ type request struct {
 	Lang   string   `json:"lang"`
 	Signal string   `json:"signal"`
 	Path   string   `json:"path"`
+	Offset int64    `json:"offset"`
 }
 
 type entry struct {
@@ -83,6 +88,7 @@ type message struct {
 	LastExit *int              `json:"lastExit,omitempty"`
 	Code     *int              `json:"code,omitempty"`
 	Path     string            `json:"path,omitempty"`
+	Size     *int64            `json:"size,omitempty"`
 }
 
 type running struct {
@@ -353,6 +359,8 @@ func (b *backend) handle(r request) {
 		go b.read(r)
 	case "write":
 		go b.write(r)
+	case "bytes":
+		go b.bytes(r)
 	case "rc":
 		go b.rc(r)
 	case "import":
@@ -480,12 +488,104 @@ func (b *backend) builtin(p *Plan, done func(note) message) message {
 			return message{Result: "variables"}
 		}
 		return done(s.set(p))
+	case "edit", "view":
+		return b.open(p, done)
 	case "clear":
 		return message{Result: "clear"}
 	case "exit":
 		return message{Result: "exit"}
 	}
 	return message{Result: "refused"}
+}
+
+// open answers a file for the app's editor (edit) or its viewer (view): where it is, how
+// large, and its text when it is text of a size to hand over at once. The editor takes
+// text only, and opens a file that isn't there yet empty; the viewer takes anything (an
+// image, a film, a PDF) and fetches what isn't text itself (see bytes).
+func (b *backend) open(p *Plan, done func(note) message) message {
+	s := &b.shell
+	failed := func(text string) message { return done(note{Kind: "error", Text: text, Error: true}) }
+	editing := p.Name == "edit"
+	if len(p.args) != 1 {
+		if editing {
+			return failed("edit opens one file: edit notes.txt")
+		}
+		return failed("view shows one file: view photo.jpg")
+	}
+	path := s.absolute(p.args[0])
+	shown := s.abbreviated(path)
+	info, err := os.Stat(path)
+	switch {
+	case err == nil && info.IsDir():
+		return failed(shown + " is a folder")
+	case err == nil && !info.Mode().IsRegular():
+		return failed(shown + " isn't a file that can be opened")
+	case err == nil && editing && info.Size() > 4<<20:
+		return failed(shown + " is too large to edit here (" + strconv.FormatInt(info.Size()>>20, 10) + " MB)")
+	case err != nil && !os.IsNotExist(err):
+		return failed("Can't open " + shown + ": " + err.(*os.PathError).Err.Error())
+	case err != nil && !editing:
+		return failed("No file at " + shown)
+	case err != nil:
+		// A new file: its folder must be there to save it into.
+		if parent, err := os.Stat(filepath.Dir(path)); err != nil || !parent.IsDir() {
+			return failed("No folder at " + s.abbreviated(filepath.Dir(path)))
+		}
+		s.LastExit = 0
+		b.sendState()
+		return message{Result: p.Name, Path: path}
+	}
+	size := info.Size()
+	m := message{Result: p.Name, Path: path, Size: &size}
+	if size <= 4<<20 {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return failed("Can't read " + shown + ": " + err.(*os.PathError).Err.Error())
+		}
+		if utf8.Valid(data) && bytes.IndexByte(data, 0) < 0 {
+			text := string(data)
+			m.Out = &text
+		}
+	} else if file, err := os.Open(path); err != nil {
+		return failed("Can't read " + shown + ": " + err.(*os.PathError).Err.Error())
+	} else {
+		file.Close()
+	}
+	if editing && m.Out == nil {
+		return failed(shown + " isn't a text file")
+	}
+	s.LastExit = 0
+	b.sendState()
+	return m
+}
+
+// bytes answers a stretch of a file, for the viewer of a tab on another machine: it
+// brings the file over piece by piece.
+func (b *backend) bytes(r request) {
+	b.mu.Lock()
+	path := b.shell.absolute(r.Path)
+	b.mu.Unlock()
+	limit := r.Limit
+	if limit <= 0 || limit > 1<<20 {
+		limit = 1 << 20
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		b.reply(r.ID, message{Result: "refused"})
+		return
+	}
+	defer file.Close()
+	piece := make([]byte, limit)
+	n, err := file.ReadAt(piece, r.Offset)
+	if err != nil && err != io.EOF {
+		b.reply(r.ID, message{Result: "refused"})
+		return
+	}
+	// As they are, in a frame of their own kind: 'B' = the request's id (4 bytes), then the bytes.
+	answer := make([]byte, 4+n)
+	binary.BigEndian.PutUint32(answer, uint32(r.ID))
+	copy(answer[4:], piece[:n])
+	b.frame('B', answer)
 }
 
 // spawn starts a program on a new pseudo-terminal. Call with mu held.

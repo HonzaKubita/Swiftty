@@ -450,7 +450,16 @@ struct HostTests {
         let noise = "Welcome to the server\r\npassword: \r\n"
         let said = Data((noise + "\u{1b}]7337;swiftty-host;Linux;x86_64;2990240\u{07}").utf8)
         let machine = SSH.machine(in: said)
-        #expect(machine == SSH.Machine(system: "Linux", machine: "x86_64", installedBytes: 2990240))
+        #expect(machine == SSH.Machine(system: "Linux", machine: "x86_64", installed: "2990240"))
+        // The backend there is this one when its checksum (or, without one, its size) is this file's.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("swiftty-backend-test-\(UUID().uuidString)")
+        try? Data("abc".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        #expect(SSH.Machine(system: "Linux", machine: "x86_64", installed: sum).has(file))
+        #expect(SSH.Machine(system: "Linux", machine: "x86_64", installed: "3").has(file))
+        #expect(!SSH.Machine(system: "Linux", machine: "x86_64", installed: String(sum.reversed())).has(file))
+        #expect(!SSH.Machine(system: "Linux", machine: "x86_64", installed: "").has(file))
         #expect(machine?.platform == "linux-amd64")
         #expect(SSH.machine(in: Data(noise.utf8)) == nil)
         #expect(Backend.platform(system: "Linux", machine: "aarch64") == "linux-arm64")

@@ -90,8 +90,8 @@ func TestAliasesAndBuiltins(t *testing.T) {
 	s := fixture(t)
 	p := s.plan("ll *.txt")
 	expect(t, []any{p.Action, p.Path, p.args, p.Alias}, []any{"run", "/bin/ls", []string{"-l", "notes.txt"}, "ls -l"})
-	// Quoting the name asks for the program itself.
-	expect(t, s.plan("'ll'").Action, "notFound")
+	// Quotes don't change what a name means.
+	expect(t, s.plan("'ll'").Alias, "ls -l")
 	p = s.plan("cd 'sub dir'")
 	expect(t, []any{p.Action, p.Name, p.args}, []any{"builtin", "cd", []string{"sub dir"}})
 	// A folder by itself means "go there".
@@ -113,6 +113,31 @@ func TestCyclesSameNamedPrograms(t *testing.T) {
 	// The choice stays for the tab, until cycled again.
 	expect(t, s.plan("ls x").Path, s.Cwd+"/bin2/ls")
 	expect(t, s.cycle("ls").Path, "/bin/ls")
+	// One program: nothing to choose between.
+	expect(t, s.plan("cat").Choices, []string(nil))
+}
+
+func TestCyclesBetweenAnAliasSwifttysOwnAndPrograms(t *testing.T) {
+	s := fixture(t)
+	os.WriteFile(s.Cwd+"/bin2/edit", []byte("#!/bin/sh\n"), 0o755)
+	os.WriteFile(s.Cwd+"/bin2/ll", []byte("#!/bin/sh\n"), 0o755)
+	// Swiftty's own edit comes before a program of that name; Option-Tab moves on to the program.
+	p := s.plan("edit notes.txt")
+	expect(t, []any{p.Action, p.Choices, p.Choice}, []any{"builtin", []string{"builtin", s.Cwd + "/bin2/edit"}, 0})
+	p = s.cycle("edit notes.txt")
+	expect(t, []any{p.Action, p.Path, p.Choice}, []any{"run", s.Cwd + "/bin2/edit", 1})
+	expect(t, s.plan("edit other").Action, "run")
+	expect(t, s.cycle("edit").Action, "builtin")
+	// The same for an alias and the program it hides.
+	p = s.plan("ll")
+	expect(t, []any{p.Action, p.Path, p.Alias, p.Choices}, []any{"run", "/bin/ls", "ls -l", []string{"alias", s.Cwd + "/bin2/ll"}})
+	p = s.cycle("ll")
+	expect(t, []any{p.Action, p.Path, p.Alias, p.Choice}, []any{"run", s.Cwd + "/bin2/ll", "", 1})
+	// An alias for a name with several programs: the choice is between those.
+	s.Aliases["l"] = "ls -a"
+	p = s.plan("l")
+	expect(t, []any{p.Choices, p.Alias}, []any{[]string{"/bin/ls", s.Cwd + "/bin2/ls"}, "ls -a"})
+	expect(t, s.cycle("l").Path, s.Cwd+"/bin2/ls")
 }
 
 func TestSpansCountUTF16(t *testing.T) {

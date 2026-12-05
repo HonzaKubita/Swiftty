@@ -38,6 +38,7 @@ struct PaneView: View {
         }
         .environmentList(pane)
         .outputViewer(pane)
+        .documentViewer(pane)
         .background(Color(nsColor: .textBackgroundColor))
         .animation(.spring(duration: 0.35, bounce: 0.15), value: pane.usesNativePrompt)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; relayout() }
@@ -540,18 +541,26 @@ struct PromptHint: View {
     let pane: PaneModel
     let plan: ShellPlan
 
+    /// When the command's name can mean several things (an alias, Swiftty's own command,
+    /// programs of that name): which one this is, and how to get to the next.
+    private var others: String {
+        guard let choices = plan.choices, choices.count > 1 else { return "" }
+        return " · \(plan.choice + 1) of \(choices.count), ⌥⇥ next"
+    }
+
     private var content: (symbol: String, text: String, tint: Color)? {
         if pane.status == .starting { return ("hourglass", "Reading your environment…", .secondary) }
         let shell = pane.context.shellName
         switch plan.action {
         case "run":
             var text = pane.shell.abbreviated(plan.path ?? "")
-            if let choices = plan.choices, choices.count > 1 { text += " · \(plan.choice + 1) of \(choices.count), ⌥⇥ next" }
             if let alias = plan.alias { text = "alias for " + alias }
+            text += others
             if let files = plan.globbed, files > 0 { text += " · \(files) of \(plan.argc) arguments from * ?" }
             return ("play.fill", text, .secondary)
         case "builtin":
-            return ("swift", plan.name == "cd" ? "Change folder" : "Swiftty's own \(plan.name ?? "command")", .secondary)
+            let what = ["cd": "Change folder", "edit": "Open in Swiftty's editor", "view": "Show in Swiftty's viewer"]
+            return ("swift", (what[plan.name ?? ""] ?? "Swiftty's own \(plan.name ?? "command")") + others, .secondary)
         case "assign":
             return ("equal.circle", "Sets " + (plan.names ?? []).joined(separator: ", "), .secondary)
         case "shell":

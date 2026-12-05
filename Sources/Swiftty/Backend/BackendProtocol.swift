@@ -60,6 +60,7 @@ struct BackendRequest: Encodable, Sendable {
     var lang: String?
     var signal: String?
     var path: String?
+    var offset: Int64?
 }
 
 struct BackendMessage: Decodable, Sendable {
@@ -79,6 +80,9 @@ struct BackendMessage: Decodable, Sendable {
     var lastExit: Int32?
     var code: Int32?
     var path: String?
+    var size: Int64?
+    /// A stretch of a file's bytes (it comes in a frame of its own, not as JSON).
+    var bytes: Data?
 }
 
 extension Notification.Name {

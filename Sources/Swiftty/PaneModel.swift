@@ -153,6 +153,8 @@ final class PaneModel {
     var showingEnvironment = false
     /// The block whose whole output is open in the output viewer.
     var viewing: CommandBlock?
+    /// The file open in the built-in editor or viewer (`edit`, `view`).
+    private(set) var session: DocumentSession?
 
     var cwd: String { context.cwd }
     var usesNativePrompt: Bool { !isAlternateScreen }
@@ -374,6 +376,8 @@ final class PaneModel {
     /// The tab is closing: end what runs in it.
     func stop() {
         onExit = nil
+        if let session { discardCopy(of: session.document) }
+        session = nil
         if pluginsKnow {
             pluginsKnow = false
             PluginRegistry.shared.closed(pluginTab)
@@ -421,9 +425,9 @@ final class PaneModel {
             return
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: binary.path)[.size] as? Int) ?? 0
-        if machine.installedBytes == size {
+        if machine.has(binary) {
             startRemoteBackend()
-        } else if machine.installedBytes > 0 {
+        } else if !machine.installed.isEmpty {
             // It has the backend of another build: replace it (the user said yes once).
             install(binary, on: destination)
         } else {
@@ -532,7 +536,8 @@ final class PaneModel {
     /// - Parameter inShell: hand the whole line to the real shell, whatever it is (⌘Return).
     func submit(_ text: String, inShell: Bool = false, done: (@MainActor (Bool) -> Void)? = nil) {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard status == .live, shellState == .prompt, grid != nil, let backend else { done?(false); return }
+        // While a file is open over the pane nothing runs: opening another would drop what was typed into it.
+        guard status == .live, shellState == .prompt, grid != nil, session == nil, let backend else { done?(false); return }
         guard !line.isEmpty else { done?(true); return }
         var request = size
         request.op = "run"
@@ -555,6 +560,17 @@ final class PaneModel {
                 self.accept(line)
                 self.clearScreen()
                 self.commandEnded()
+            case "edit", "view":
+                // Swiftty's own editor and viewer open over the pane.
+                self.accept(line)
+                guard let path = message.path else { break }
+                let shown = self.shell.abbreviated(path)
+                let viewing = message.result == "view"
+                self.open(viewing
+                    ? .viewing(path: path, shownPath: shown, text: message.out, size: message.size ?? 0)
+                    : OpenDocument(path: path, shownPath: shown, text: message.out ?? "", isNew: message.out == nil,
+                                   size: message.size ?? 0, mode: .edit))
+                self.note(line, BlockNote(symbol: viewing ? "eye" : "square.and.pencil", text: shown))
             case "exit":
                 self.accept(line)
                 let onExit = self.onExit
@@ -697,6 +713,90 @@ final class PaneModel {
         PluginRegistry.shared.emit(.prompt, in: pluginTab)
     }
 
+    /// Open a file in the editor or the viewer, over the pane.
+    private func open(_ document: OpenDocument) {
+        session = DocumentSession(document, tab: DocumentSession.Tab(
+            write: { [weak self] text, path in
+                guard let self else { return "The tab is gone" }
+                return await self.write(text, to: path)
+            },
+            localFile: { [weak self] document, progress in await self?.localFile(for: document, progress: progress) },
+            discardCopy: { [weak self] in self?.discardCopy(of: $0) },
+            close: { [weak self] in
+                self?.session = nil
+                DispatchQueue.main.async { self?.focus() }
+            },
+            isRemote: isRemote, machineName: machineName))
+    }
+
+    /// Save a text file on the tab's machine (the editor's Save). Returns what went wrong, if anything.
+    func write(_ text: String, to path: String) async -> String? {
+        guard let reply = await backend?.ask(BackendRequest(op: "write", text: text, path: path)) else {
+            return "The tab's connection is gone"
+        }
+        return reply.result == "written" ? nil : (reply.note?.text ?? "Couldn't save the file")
+    }
+
+    /// Where the viewer can read a file from: the file itself for a tab on this Mac; for a
+    /// tab on a server, a copy brought over piece by piece (nil when that didn't work).
+    func localFile(for document: OpenDocument, progress: @escaping @MainActor (Double) -> Void) async -> URL? {
+        guard isRemote else { return URL(fileURLWithPath: document.path) }
+        guard let backend else { return nil }
+        let folder = Self.copies.appendingPathComponent(document.id.uuidString, isDirectory: true)
+        let copy = folder.appendingPathComponent(document.name)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: copy.path, contents: nil)
+            let file = try FileHandle(forWritingTo: copy)
+            defer { try? file.close() }
+            // Several pieces are asked for at once, so the connection never waits for the
+            // next question; they are written in their order.
+            let piece: Int64 = 256 << 10, atOnce: Int64 = 6
+            var offset: Int64 = 0
+            fetching: while true {
+                try Task.checkCancellation()
+                let start = offset
+                let replies = await withTaskGroup(of: (Int64, BackendMessage?).self) { group -> [BackendMessage?] in
+                    for index in 0..<atOnce {
+                        group.addTask {
+                            (index, await backend.ask(BackendRequest(op: "bytes", limit: Int(piece), path: document.path, offset: start + index * piece)))
+                        }
+                    }
+                    var answers = [BackendMessage?](repeating: nil, count: Int(atOnce))
+                    for await (index, reply) in group { answers[Int(index)] = reply }
+                    return answers
+                }
+                for reply in replies {
+                    guard let reply, reply.result == "bytes", let bytes = reply.bytes else { throw CancellationError() }
+                    if bytes.isEmpty { break fetching }
+                    try file.write(contentsOf: bytes)
+                    offset += Int64(bytes.count)
+                    // A short piece is the file's last.
+                    if Int64(bytes.count) < piece { break fetching }
+                }
+                progress(document.size > 0 ? min(Double(offset) / Double(document.size), 1) : 0)
+            }
+            progress(1)
+            return copy
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            return nil
+        }
+    }
+
+    /// The copy of a server's file that was brought over for the viewer isn't needed any more.
+    func discardCopy(of document: OpenDocument) {
+        try? FileManager.default.removeItem(at: Self.copies.appendingPathComponent(document.id.uuidString, isDirectory: true))
+    }
+
+    /// Where the viewer keeps the files it brought over from servers, while they are open.
+    private static let copies: URL = {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SwifttyViewer", isDirectory: true)
+        // Copies left by a Swiftty that didn't get to close its viewer (it was killed).
+        try? FileManager.default.removeItem(at: folder)
+        return folder
+    }()
+
     /// Ask the tab's backend something from outside the command line (the startup file's sheet).
     func ask(_ request: BackendRequest) async -> BackendMessage? {
         await backend?.ask(request)
@@ -766,6 +866,8 @@ final class PaneModel {
     }
 
     func focus() {
+        // The editor or the Markdown viewer is open over the pane: the keys are its.
+        guard session == nil else { return }
         if usesNativePrompt && shellState == .prompt && status == .live, let promptView, let window = promptView.window {
             window.makeFirstResponder(promptView)
         } else if let window = terminalView.window {

@@ -81,6 +81,9 @@ final class AppSettings {
     /// The person has been shown the startup file (~/.swifttyrc) and how to bring their shell's setup over.
     var startupFileOffered: Bool { didSet { defaults.set(startupFileOffered, forKey: "startupFileOffered") } }
 
+    /// The version whose release notes the person has been shown (nil before the first launch is over).
+    var notesSeenFor: String? { didSet { defaults.set(notesSeenFor, forKey: "notesSeenFor") } }
+
     @ObservationIgnored var onHotkeyChange: (() -> Void)?
 
     private init() {
@@ -94,6 +97,8 @@ final class AppSettings {
         hideDockWithoutWindows = defaults.bool(forKey: "hideDockWithoutWindows")
         onboardingDone = defaults.bool(forKey: "onboardingDone")
         startupFileOffered = defaults.bool(forKey: "startupFileOffered")
+        // Someone who used Swiftty before it had release notes has seen none of them.
+        notesSeenFor = defaults.string(forKey: "notesSeenFor") ?? (defaults.bool(forKey: "onboardingDone") ? "" : nil)
         hotkey = defaults.data(forKey: "hotkey").flatMap { try? JSONDecoder().decode(Hotkey.self, from: $0) } ?? .default
         TerminalEngine.optionComposes = !optionIsMeta
     }
