@@ -14,6 +14,8 @@ final class PromptController: PromptTextViewDelegate {
     private(set) var caretX: CGFloat = 0
     /// How the typed line will run (which program, a builtin, zsh, or not at all).
     private(set) var plan = ShellPlan()
+    /// What the command expects where the caret is, from the plugins' argument hints.
+    private(set) var argumentHelp: CompletionEngine.ArgumentHelp?
 
     @ObservationIgnored weak var textView: PromptTextView?
     @ObservationIgnored private let pane: PaneModel
@@ -41,6 +43,7 @@ final class PromptController: PromptTextViewDelegate {
         historyIndex = nil
         suggestion = view.caretAtEnd ? history.suggestion(for: view.string).map { String($0.dropFirst(view.string.count)) } : nil
         refreshPlan()
+        refreshArgumentHelp()
         guard !applying else { return }
         dismissedByUser = false
         // Arguments complete as you type (after "cd " the folders show up); the command
@@ -68,6 +71,17 @@ final class PromptController: PromptTextViewDelegate {
             self.historyIndex = nil
             if view.string == text { view.text = "" }
         }
+    }
+
+    /// The caret moved (or the text changed): the hint follows it.
+    func refreshArgumentHelp() {
+        guard let view = textView else { return }
+        let help = PluginRegistry.shared.engine.argumentHelp(text: view.string, caret: view.caret)
+        if help != argumentHelp { argumentHelp = help }
+    }
+
+    func promptCaretMoved(_ view: PromptTextView) {
+        refreshArgumentHelp()
     }
 
     func promptCycleProgram(_ view: PromptTextView) {

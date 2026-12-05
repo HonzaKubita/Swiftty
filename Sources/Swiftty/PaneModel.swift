@@ -156,6 +156,7 @@ final class PaneModel {
     @ObservationIgnored weak var promptView: NSView?
     @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
     @ObservationIgnored private var probeRound = 0
+    @ObservationIgnored private var pluginObservation: NSObjectProtocol?
     @ObservationIgnored private var hostID = HostModel.localId
 
     // Another machine: the tab starts on this Mac's backend, which runs the ssh that connects.
@@ -190,6 +191,9 @@ final class PaneModel {
         applyTheme()
         appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             Task { @MainActor in self?.applyTheme() }
+        }
+        pluginObservation = NotificationCenter.default.addObserver(forName: .pluginsChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshProbes() }
         }
         startLocalBackend()
     }
@@ -287,6 +291,7 @@ final class PaneModel {
     /// The tab is closing: end what runs in it.
     func stop() {
         onExit = nil
+        if let pluginObservation { NotificationCenter.default.removeObserver(pluginObservation) }
         backend?.close()
         remoteCandidate?.close()
         backend = nil

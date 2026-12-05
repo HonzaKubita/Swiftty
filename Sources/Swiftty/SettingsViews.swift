@@ -113,6 +113,7 @@ struct HotkeyRecorder: View {
 /// Which plugins contribute completions and status pills, and the user's own.
 struct PluginsSettings: View {
     @State private var registry = PluginRegistry.shared
+    @State private var catalog = PluginCatalog.shared
 
     var body: some View {
         Form {
@@ -132,7 +133,7 @@ struct PluginsSettings: View {
                     }
                 }
                 if registry.user.isEmpty && registry.problems.isEmpty {
-                    Text("Put a plugin's .json file in the Plugins folder to add it.")
+                    Text("Install one from the repository below, or put your own .json file in the Plugins folder.")
                         .foregroundStyle(.secondary)
                 }
             } header: {
@@ -147,14 +148,83 @@ struct PluginsSettings: View {
                 }
             }
             Section {
+                switch catalog.state {
+                case .idle, .loading:
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Reading the list…").foregroundStyle(.secondary)
+                    }
+                case .failed(let why):
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("The plugin repository can't be reached")
+                            Text(why).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: "wifi.exclamationmark").foregroundStyle(.orange)
+                    }
+                case .loaded:
+                    ForEach(catalog.entries) { catalogRow($0) }
+                    if catalog.entries.isEmpty {
+                        Text("The repository has no plugins yet.").foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("From the Plugin Repository")
             } footer: {
-                Text("A plugin's status pills show up in tabs opened after it's added or changed.")
-                    .font(.caption).foregroundStyle(.secondary)
+                HStack(alignment: .top) {
+                    Text("Installing downloads the plugin's file into your Plugins folder. Plugins run small shell snippets after every command; the ones here are reviewed.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Open Repository") { NSWorkspace.shared.open(PluginCatalog.repository) }
+                    Button("Refresh") { catalog.refresh() }
+                        .disabled(catalog.state == .loading)
+                }
             }
         }
         .formStyle(.grouped)
-        .frame(height: 420)
-        .onAppear { registry.reload() }
+        .frame(height: 560)
+        .onAppear {
+            registry.reload()
+            catalog.refresh()
+        }
+        #if DEBUG
+        // SWIFTTY_DEBUG_INSTALL=<id>: click Install for that plugin once the list is there.
+        .onChange(of: catalog.state) {
+            if let id = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_INSTALL"],
+               let entry = catalog.entries.first(where: { $0.id == id }), !catalog.isInstalled(entry) {
+                catalog.install(entry)
+            }
+        }
+        #endif
+    }
+
+    /// A plugin from the repository: install it with a click, or take it out again.
+    private func catalogRow(_ entry: PluginCatalog.Entry) -> some View {
+        let installed = registry.user.contains { $0.id == entry.id } && catalog.isInstalled(entry)
+        return HStack {
+            Label {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.name)
+                    Text(catalog.problems[entry.id] ?? entry.summary)
+                        .font(.caption)
+                        .foregroundStyle(catalog.problems[entry.id] == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                }
+            } icon: {
+                Image(systemName: entry.symbol ?? "puzzlepiece.extension")
+            }
+            Spacer()
+            if catalog.installing.contains(entry.id) {
+                ProgressView().controlSize(.small)
+            } else if installed {
+                Button("Remove") { catalog.remove(entry) }
+            } else if PluginRegistry.builtins.contains(where: { $0.id == entry.id }) {
+                Text("Built in").font(.caption).foregroundStyle(.secondary)
+            } else {
+                Button("Install") { catalog.install(entry) }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
     }
 
     private func row(_ plugin: any SwifttyPlugin) -> some View {

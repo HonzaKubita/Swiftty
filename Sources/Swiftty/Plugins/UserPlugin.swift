@@ -58,12 +58,37 @@ struct UserPlugin: SwifttyPlugin {
             var subcommands: [Command]?
             var options: [Option]?
             var arguments: [Source]?
+            /// What each positional argument is, in order: "name" or { "name", "summary", "optional", "repeats" }.
+            var hints: [Hint]?
         }
 
         struct Option: Decodable {
             var names: [String]
             var summary: String?
             var argument: Source?
+            /// What the option's value is, when it takes one.
+            var hint: String?
+        }
+
+        struct Hint: Decodable {
+            var name: String
+            var summary: String?
+            var optional: Bool?
+            var repeats: Bool?
+
+            private enum Keys: String, CodingKey { case name, summary, optional, repeats }
+
+            init(from decoder: Decoder) throws {
+                if let name = try? decoder.singleValueContainer().decode(String.self) {
+                    self.name = name
+                    return
+                }
+                let c = try decoder.container(keyedBy: Keys.self)
+                name = try c.decode(String.self, forKey: .name)
+                summary = try c.decodeIfPresent(String.self, forKey: .summary)
+                optional = try c.decodeIfPresent(Bool.self, forKey: .optional)
+                repeats = try c.decodeIfPresent(Bool.self, forKey: .repeats)
+            }
         }
 
         /// "files", "directories", { "values": […] } or { "probe": "name" }.
@@ -141,9 +166,12 @@ struct UserPlugin: SwifttyPlugin {
                     subcommands: (c.subcommands ?? []).map { spec($0, prefix: prefix) },
                     options: (c.options ?? []).map { o in
                         CommandSpec.Option(names: o.names, summary: o.summary,
-                                           argument: o.argument.map { source($0, prefix: prefix) })
+                                           argument: o.argument.map { source($0, prefix: prefix) }, hint: o.hint)
                     },
-                    arguments: c.arguments.map { $0.map { source($0, prefix: prefix) } })
+                    arguments: c.arguments.map { $0.map { source($0, prefix: prefix) } },
+                    hints: (c.hints ?? []).map {
+                        ArgumentHint($0.name, $0.summary, optional: $0.optional ?? false, repeats: $0.repeats ?? false)
+                    })
     }
 
     private static func source(_ s: Definition.Source, prefix: String) -> ArgumentSource {
@@ -218,7 +246,11 @@ struct UserPlugin: SwifttyPlugin {
 
     /// ~/Library/Application Support/Swiftty/Plugins
     static var folder: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #if DEBUG
+        // SWIFTTY_PLUGINS_DIR: another folder, for trying things without touching the real one.
+        if let dir = ProcessInfo.processInfo.environment["SWIFTTY_PLUGINS_DIR"] { return URL(fileURLWithPath: dir, isDirectory: true) }
+        #endif
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Swiftty/Plugins", isDirectory: true)
     }
 
@@ -266,10 +298,12 @@ struct UserPlugin: SwifttyPlugin {
           "name": "npm",
           "summary": "Node package manager",
           "subcommands": [
-            { "name": "run", "summary": "Run a script", "arguments": [ { "probe": "scripts", "symbol": "play" } ] },
+            { "name": "run", "summary": "Run a script", "arguments": [ { "probe": "scripts", "symbol": "play" } ],
+              "hints": [ { "name": "script", "summary": "A script from package.json" } ] },
             { "name": "install", "aliases": ["i"], "summary": "Install dependencies",
               "options": [ { "names": ["-D", "--save-dev"], "summary": "As a dev dependency" } ],
-              "arguments": [] },
+              "arguments": [],
+              "hints": [ { "name": "package", "summary": "Leave out to install what package.json lists", "optional": true, "repeats": true } ] },
             { "name": "test", "summary": "Run the tests", "arguments": [] },
             { "name": "init", "summary": "Create package.json",
               "options": [ { "names": ["-y", "--yes"], "summary": "Accept the defaults" } ],

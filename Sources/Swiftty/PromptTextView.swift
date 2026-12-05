@@ -10,6 +10,7 @@ protocol PromptTextViewDelegate: AnyObject {
     func promptShowEnvironment(_ view: PromptTextView)
     /// ⌥Tab: when several programs share the command's name, use the next one.
     func promptCycleProgram(_ view: PromptTextView)
+    func promptCaretMoved(_ view: PromptTextView)
     /// Return true if the key was handled by the completion list.
     func promptCompletionKey(_ view: PromptTextView, _ key: PromptTextView.CompletionKey) -> Bool
     func promptHistory(_ view: PromptTextView, older: Bool) -> String?
@@ -26,6 +27,10 @@ final class PromptTextView: NSTextView {
 
     /// Inline suggestion shown after the caret (from history).
     var suggestion: String? { didSet { if suggestion != oldValue { needsDisplay = true } } }
+
+    /// What the next argument is ("‹branch›"), shown after the caret when nothing is typed for
+    /// it yet and history has no suggestion. Unlike a suggestion, → doesn't insert it.
+    var placeholder: String? { didSet { if placeholder != oldValue { needsDisplay = true } } }
 
     /// History browsing state.
     private var historyDraft: String?
@@ -189,6 +194,11 @@ final class PromptTextView: NSTextView {
 
     func resetHistoryBrowsing() { historyDraft = nil }
 
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if !stillSelecting { promptDelegate?.promptCaretMoved(self) }
+    }
+
     /// Color parts of the text (the command name, quotes, variables) without touching the
     /// text itself or its undo history.
     func highlight(_ colors: [(range: NSRange, color: NSColor)]) {
@@ -211,12 +221,17 @@ final class PromptTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard let s = suggestion, !s.isEmpty, caretAtEnd, window?.firstResponder === self else { return }
+        guard caretAtEnd, window?.firstResponder === self else { return }
+        var shown = suggestion ?? ""
+        // The argument's placeholder only where a new word starts.
+        if shown.isEmpty, let placeholder, string.isEmpty == false, string.hasSuffix(" ") { shown = placeholder }
+        guard !shown.isEmpty else { return }
+        let s = shown
         let r = caretRect
         guard r != .zero else { return }
         let attrs: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: NSColor.tertiaryLabelColor]
-        let shown = s.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? s
-        (shown as NSString).draw(at: NSPoint(x: r.minX + 1, y: r.minY), withAttributes: attrs)
+        let line = s.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? s
+        (line as NSString).draw(at: NSPoint(x: r.minX + 1, y: r.minY), withAttributes: attrs)
     }
 }
 
@@ -241,6 +256,7 @@ struct PromptField: NSViewRepresentable {
     func updateNSView(_ v: PromptTextView, context: Context) {
         v.promptDelegate = controller
         v.suggestion = controller.suggestion
+        v.placeholder = controller.argumentHelp?.placeholder
         if v.string != pane.promptText { v.text = pane.promptText }
     }
 

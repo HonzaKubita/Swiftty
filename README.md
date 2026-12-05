@@ -29,6 +29,7 @@
 - **You see how a line will run before you run it.** As you type, the prompt colors the command and says what will happen: the program's full path, "Change folder", "Runs in zsh: a pipe", or in red that there is no such program. A line that can't run stays in the prompt instead of printing an error.
 - **zsh when you need it.** Pipes, redirection, loops and the functions from your `.zshrc` (`conda activate`, `nvm use`) run in zsh with the tab's folder and variables, and what zsh changes comes back to the tab. <kbd>⌘</kbd> <kbd>Return</kbd> runs any line that way.
 - **Command blocks.** Every command becomes its own card with its exit status and how long it took. Output is native, selectable text you can copy, drag, or search, and failed commands are outlined in red. Swiftty's own commands (`cd`, `export`) answer in one line instead of printing text.
+- **Hints for what comes next.** While you type an argument, Swiftty shows what it is: `git clone ‹url› [‹folder›]` with a line about the one you are on.
 - **Completions as you type.** After a command, matching files and folders appear right away. <kbd>Tab</kbd> moves through them, <kbd>Return</kbd> uses one, and <kbd>Return</kbd> with nothing picked runs the command. Grey inline suggestions come from your history; <kbd>→</kbd> accepts them.
 - **Pick between programs with the same name.** When your PATH holds two `python3`, the prompt shows which one will run, and <kbd>⌥</kbd> <kbd>Tab</kbd> switches to the next for that tab.
 - **Variables as a list.** <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> shows the tab's environment in a filterable list; <kbd>Return</kbd> edits one in the prompt.
@@ -149,13 +150,17 @@ and `go test ./...` in `backend/` runs the backend's.
 
 ## Plugins
 
-Completions and the status pills above the prompt come from plugins: **Git** (current branch, branch and
-remote completion), **Conda** (active environment, environment names for `conda`, `mamba` and `micromamba`),
-and the basics. Switch them on and off in Settings › Plugins.
+Built in: **Git** (current branch, branch and remote completion), **Conda** (active environment, environment
+names for `conda`, `mamba` and `micromamba`), and the basics. Switch them on and off in Settings › Plugins.
 
-Want completions or a pill for your favourite tool? Write your own as a small JSON file and drop it into
-Swiftty's Plugins folder (Settings › Plugins › Open Plugins Folder) — no rebuilding.
-[PLUGINS.md](PLUGINS.md) explains how.
+Completions, the hints under the prompt and the status pills above it come from plugins. More live in the
+[swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins) repository (Homebrew, Cargo, Docker, make,
+npm, Python venv): **Settings › Plugins** lists them, and **Install** adds one with a click.
+
+Want one for your favourite tool? A plugin is a small JSON file. Drop your own into Swiftty's Plugins folder
+(Settings › Plugins › Open Plugins Folder) — no rebuilding — or send it to the repository for everyone.
+[PLUGINS.md](PLUGINS.md) explains how, and the repository's
+[AGENTS.md](https://github.com/HonzaKubita/swiftty-plugins/blob/main/AGENTS.md) is written so a coding agent can write one for you.
 
 ## License
 

@@ -1,12 +1,19 @@
 # Writing a Swiftty plugin
 
-A plugin teaches Swiftty about one tool. It can contribute three things, all optional:
+A plugin teaches Swiftty about one tool. It can contribute four things, all optional:
 
 | | What it is | Where it shows |
 |---|---|---|
 | **Completions** | A spec of the tool's subcommands, options and argument values | The list above the prompt |
+| **Argument hints** | What each argument of a command is | Under the prompt, while that argument is typed |
 | **Probes** | Small shell snippets that report state after every command | (invisible: they feed the other two) |
 | **Status pills** | Labels built from that state | The row above the prompt (folder, git branch, …) |
+
+> **Just want one that exists?** Open **Settings › Plugins**: the plugins in the
+> [swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins) repository are listed there with an
+> **Install** button. That repository's [AGENTS.md](https://github.com/HonzaKubita/swiftty-plugins/blob/main/AGENTS.md)
+> is also the best place to send a coding agent that should write a plugin for you: it describes the JSON
+> format completely, without needing this source tree.
 
 There are two ways to write one:
 
@@ -15,14 +22,17 @@ There are two ways to write one:
 - **A Swift file** compiled into Swiftty, for plugins that need real logic, and for sharing with everyone
   through a pull request.
 
-Both can do the same three things, and both work on this Mac and on servers that have Swiftty's backend.
+Both can do the same things, and both work on this Mac and on servers that have Swiftty's backend.
 
 ## The quick way: a JSON plugin
 
 1. Open **Settings › Plugins** and click **Open Plugins Folder**
    (`~/Library/Application Support/Swiftty/Plugins`).
 2. Put a `.json` file there. **Add Example** writes `npm.json`, a small working plugin to start from.
-3. Click **Reload**. Completions work at once; pills appear in tabs you open from then on.
+3. Click **Reload**. It works at once, in every open tab.
+
+To share it, send it to the [swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins) repository;
+then anyone can install it from Settings.
 
 If a file has a mistake, Settings shows it with what's wrong and where.
 
@@ -63,7 +73,11 @@ If a file has a mistake, Settings shows it with what's wrong and where.
 | `name`, `summary`, `symbol` | How it appears in Settings. `symbol` is an [SF Symbol](https://developer.apple.com/sf-symbols/) name. |
 | `probes` | Name → shell snippet, run after every command. See [Probes](#probes) for the rules. |
 | `pills` | Each has `text`, and optionally `symbol`, `tint`, `help`, `when`. |
-| `commands` | Each has `name`, and optionally `summary`, `aliases`, `subcommands`, `options`, `arguments`. |
+| `commands` | Each has `name`, and optionally `summary`, `aliases`, `subcommands`, `options`, `arguments`, `hints`. |
+
+`hints` says what each positional argument is, in order. Each is a name, or
+`{ "name": "branch", "summary": "The branch to switch to", "optional": true, "repeats": true }`. An option
+that takes a value gets `"hint": "name"` next to its `names`. See [Argument hints](#argument-hints).
 
 **Pills.** `{name}` in `text` or `help` becomes the first line that probe printed, and a pill is hidden while
 any probe it mentions printed nothing. For a fixed label, name the probe that decides in `when`:
@@ -163,6 +177,30 @@ Argument sources:
 Return everything you know; Swiftty filters by what's typed (prefix matches first, then matches anywhere),
 escapes the inserted text for the shell, and removes duplicates. `sudo`, `env VAR=x` and similar wrappers in
 front of your command are skipped for you.
+
+## Argument hints
+
+Completions offer values; hints say what a value *is*. While an argument is typed, Swiftty shows the command
+as a signature under the prompt, with that argument picked out and one line about it:
+
+    git clone ‹url› [‹folder›]     Where the repository is
+
+```swift
+CommandSpec("clone", "Copy a repository", arguments: [.directories],
+            hints: [.init("url", "Where the repository is"), .init("folder", "Where to put it", optional: true)])
+
+CommandSpec("commit", "Record changes", options: [
+    .init("-m", "--message", summary: "Commit message", hint: "message"),
+])
+```
+
+- `hints` are positional: the first describes the first argument. `optional: true` shows it in brackets;
+  `repeats: true` (last hint only) keeps it current for every further argument.
+- Give every option that takes a value a `hint` (or an `argument` source): it is how Swiftty knows the next
+  word belongs to the option and isn't an argument.
+- Hints don't change what completes. A command can have hints and no completions (a URL can't be completed,
+  but it can be named).
+- Keep the name to a word or two and the summary to a short phrase without a full stop.
 
 ## Probes
 

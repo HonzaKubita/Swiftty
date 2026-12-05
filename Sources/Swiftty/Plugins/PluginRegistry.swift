@@ -1,6 +1,11 @@
 import Foundation
 import Observation
 
+extension Notification.Name {
+    /// The set of enabled plugins changed (one was installed, removed or switched).
+    static let pluginsChanged = Notification.Name("SwifttyPluginsChanged")
+}
+
 /// Swiftty's plugins — the built-in ones and the user's own — and which are switched on.
 @MainActor
 @Observable
@@ -41,6 +46,8 @@ final class PluginRegistry {
     private func rebuild() {
         // Built-ins first, so a user plugin can't take over "git" or "cd".
         engine = CompletionEngine(specs: enabled.flatMap(\.commands))
+        // Open tabs run the new set of probes, so a plugin's pills and values appear at once.
+        NotificationCenter.default.post(name: .pluginsChanged, object: nil)
     }
 
     var all: [any SwifttyPlugin] { Self.builtins + user }

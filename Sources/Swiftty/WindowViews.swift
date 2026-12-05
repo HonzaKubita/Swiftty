@@ -205,8 +205,10 @@ struct TabChip: View {
         .contentShape(.capsule)
         .glassEffect(selected ? .regular.interactive() : .identity, in: .capsule)
         .glassEffectID(tab.id, in: namespace)
-        .onTapGesture(count: 2) { renaming = true }
+        // A click selects at once. The double-click that renames is recognized alongside it:
+        // asking for it first would hold every single click back until it's sure no second one comes.
         .onTapGesture { state.select(tab) }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { renaming = true })
         .onHover { h in withAnimation(.snappy(duration: 0.12)) { hovering = h } }
         .contextMenu { TabMenu(state: state, tab: tab, renaming: $renaming) }
     }

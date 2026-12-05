@@ -2,7 +2,7 @@ import Foundation
 
 // The plugin API. A plugin teaches Swiftty about one program or tool:
 //
-//   • `commands` — completions for its command line, as a declarative spec
+//   • `commands` — completions and argument hints for its command line, as a declarative spec
 //   • `probes`   — small shell snippets that report state after every command
 //   • `pills`    — status pills above the prompt, built from that state
 //
@@ -207,10 +207,37 @@ struct ArgumentSource: Sendable {
     }
 }
 
-/// How a command's arguments complete: its subcommands, options and argument values.
+/// What a command expects in one place: shown under the prompt while that argument is typed,
+/// the way an editor shows a function's parameters.
+///
+///     ArgumentHint("branch", "The branch to switch to")
+///     ArgumentHint("folder", "Where to put it", optional: true)
+///     ArgumentHint("file", "What to stage", repeats: true)
+struct ArgumentHint: Sendable, Hashable {
+    /// A word or two, lowercase: "branch", "commit message".
+    var name: String
+    /// One short sentence about what goes there.
+    var summary: String?
+    /// The argument can be left out.
+    var optional: Bool
+    /// The argument takes any number of values.
+    var repeats: Bool
+
+    init(_ name: String, _ summary: String? = nil, optional: Bool = false, repeats: Bool = false) {
+        self.name = name
+        self.summary = summary
+        self.optional = optional
+        self.repeats = repeats
+    }
+}
+
+/// How a command's arguments complete and what they are: its subcommands, options,
+/// argument values and hints.
 ///
 ///     CommandSpec("conda", "Package and environment manager", subcommands: [
-///         CommandSpec("activate", "Activate an environment", arguments: [.words(kind: .environment) { envs($0) }]),
+///         CommandSpec("activate", "Activate an environment",
+///                     arguments: [.words(kind: .environment) { envs($0) }],
+///                     hints: [ArgumentHint("environment", "The environment to activate")]),
 ///         CommandSpec("deactivate", "Leave the environment", arguments: []),
 ///     ])
 struct CommandSpec: Sendable {
@@ -220,16 +247,22 @@ struct CommandSpec: Sendable {
         var summary: String?
         /// Set when the option takes a value, to complete it.
         var argument: ArgumentSource?
+        /// What the option's value is ("name"), for an option that takes one. Shown while it is typed.
+        var hint: String?
 
-        init(_ names: String..., summary: String? = nil, argument: ArgumentSource? = nil) {
-            self.init(names: names, summary: summary, argument: argument)
+        init(_ names: String..., summary: String? = nil, argument: ArgumentSource? = nil, hint: String? = nil) {
+            self.init(names: names, summary: summary, argument: argument, hint: hint)
         }
 
-        init(names: [String], summary: String? = nil, argument: ArgumentSource? = nil) {
+        init(names: [String], summary: String? = nil, argument: ArgumentSource? = nil, hint: String? = nil) {
             self.names = names
             self.summary = summary
             self.argument = argument
+            self.hint = hint
         }
+
+        /// True when the word after the option belongs to it.
+        var takesValue: Bool { argument != nil || hint != nil }
     }
 
     var name: String
@@ -240,15 +273,20 @@ struct CommandSpec: Sendable {
     /// Sources for positional arguments, merged in order.
     /// nil means "not specified": files, like the shell's default. `[]` means none.
     var arguments: [ArgumentSource]?
+    /// What each positional argument is, in order. Unlike `arguments` (where values come
+    /// from), these say what to type: they don't change what completes.
+    var hints: [ArgumentHint]
 
     init(_ name: String, _ summary: String? = nil, aliases: [String] = [],
-         subcommands: [CommandSpec] = [], options: [Option] = [], arguments: [ArgumentSource]? = nil) {
+         subcommands: [CommandSpec] = [], options: [Option] = [], arguments: [ArgumentSource]? = nil,
+         hints: [ArgumentHint] = []) {
         self.name = name
         self.aliases = aliases
         self.summary = summary
         self.subcommands = subcommands
         self.options = options
         self.arguments = arguments
+        self.hints = hints
     }
 
     var allNames: [String] { [name] + aliases }

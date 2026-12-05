@@ -167,6 +167,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try? await Task.sleep(for: .seconds(3)); log("after cmd-W")
             }
         }
+        // SWIFTTY_DEBUG_TAB_CLICK: open a second tab, click the first tab's chip in the
+        // toolbar, and log how long the click takes to select it.
+        if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_TAB_CLICK"] != nil {
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(4))
+                NSApp.activate()
+                guard let window = NSApp.windows.first(where: { model.state(for: $0) != nil }),
+                      let state = model.state(for: window) else { return }
+                window.makeKeyAndOrderFront(nil)
+                state.newTab()
+                try? await Task.sleep(for: .seconds(2))
+                for round in 1...3 {
+                    // Tabs share the toolbar equally: aim at the middle of the one that isn't selected.
+                    let target = state.tabs[state.selectedTab == state.tabs[0] ? 1 : 0]
+                    let left = window.frame.width * (target == state.tabs[0] ? 0.38 : 0.76)
+                    let point = NSPoint(x: left, y: window.frame.height - 26)
+                    let started = Date()
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: round, clickCount: 1, pressure: 1) {
+                            NSApp.postEvent(e, atStart: false)
+                        }
+                    }
+                    var waited = 0
+                    while state.selectedTab != target, waited < 300 { try? await Task.sleep(for: .milliseconds(10)); waited += 1 }
+                    let took = Int(Date().timeIntervalSince(started) * 1000)
+                    FileHandle.standardError.write(Data("TABCLICK \(round): \(state.selectedTab == target ? "selected after \(took) ms" : "not selected")\n".utf8))
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        }
         if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_CLOSE_WINDOWS"] != nil {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(6))

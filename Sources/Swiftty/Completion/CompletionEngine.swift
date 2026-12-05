@@ -105,24 +105,95 @@ struct CompletionEngine: Sendable {
 
     struct Resolved {
         var spec: CommandSpec
+        /// The command and subcommand names that led to `spec`, as typed.
+        var path: [String]
         /// Set when the word at the caret is the value of this option.
-        var optionValue: ArgumentSource?
+        var option: CommandSpec.Option?
+        /// How many positional arguments of `spec` come before the word at the caret.
+        var position: Int
+
+        var optionValue: ArgumentSource? { option?.argument }
     }
 
     /// Walk the words after the command name down the spec's subcommands.
-    static func resolve(_ root: CommandSpec, arguments: ArraySlice<String>) -> Resolved {
+    static func resolve(_ root: CommandSpec, arguments: ArraySlice<String>, command: String? = nil) -> Resolved {
         var spec = root
-        var pending: ArgumentSource?
+        var path = [command ?? root.name]
+        var pending: CommandSpec.Option?
+        var position = 0
         for word in arguments {
             if pending != nil {
                 pending = nil
             } else if word.hasPrefix("-"), word != "-" {
-                pending = spec.options.first { $0.names.contains(word) }?.argument
-            } else if let sub = spec.subcommands.first(where: { $0.allNames.contains(word) }) {
+                let option = spec.options.first { $0.names.contains(word) }
+                pending = option?.takesValue == true ? option : nil
+            } else if position == 0, let sub = spec.subcommands.first(where: { $0.allNames.contains(word) }) {
                 spec = sub
+                path.append(word)
+            } else {
+                position += 1
             }
         }
-        return Resolved(spec: spec, optionValue: pending)
+        return Resolved(spec: spec, path: path, option: pending, position: position)
+    }
+
+    // MARK: Argument hints
+
+    /// What the command expects where the caret is, from the plugins' hints.
+    struct ArgumentHelp: Sendable, Equatable {
+        struct Part: Sendable, Equatable {
+            var text: String
+            /// The part the caret is in.
+            var isCurrent = false
+        }
+        /// The command as a signature: "git", "switch", "‹branch›".
+        var parts: [Part]
+        /// What goes in the current part.
+        var summary: String?
+        /// The current part's placeholder ("‹branch›"), for showing after the caret.
+        var placeholder: String? { parts.first(where: \.isCurrent)?.text }
+    }
+
+    /// Nil when no plugin knows the command, or it has nothing to say about this place.
+    func argumentHelp(text: String, caret: Int) -> ArgumentHelp? {
+        let line = CommandLine.parse(text, caret: caret)
+        let words = Self.strippingWrappers(line.words)
+        guard let command = words.first, let root = specs[(command as NSString).lastPathComponent] else { return nil }
+        let resolved = Self.resolve(root, arguments: words.dropFirst(), command: command)
+        let spec = resolved.spec
+        var parts = resolved.path.map { ArgumentHelp.Part(text: $0) }
+
+        // The value of an option: "-m ‹message›".
+        if let option = resolved.option {
+            parts.append(.init(text: words.last ?? option.names[0]))
+            parts.append(.init(text: "‹\(option.hint ?? "value")›", isCurrent: true))
+            return ArgumentHelp(parts: parts, summary: option.summary)
+        }
+        // An option being typed: say what it does once it is one the command has.
+        if line.current.hasPrefix("-"), line.current != "-" {
+            guard let option = spec.options.first(where: { $0.names.contains(line.current) }), let summary = option.summary
+            else { return nil }
+            parts.append(.init(text: line.current, isCurrent: true))
+            if let hint = option.hint { parts.append(.init(text: "‹\(hint)›")) }
+            return ArgumentHelp(parts: parts, summary: summary)
+        }
+        guard !spec.hints.isEmpty else {
+            // No hints, but a choice of subcommands still to make.
+            guard !spec.subcommands.isEmpty, resolved.position == 0 else { return nil }
+            parts.append(.init(text: "‹command›", isCurrent: true))
+            return ArgumentHelp(parts: parts, summary: spec.summary)
+        }
+        var index = resolved.position
+        if index >= spec.hints.count {
+            guard spec.hints.last?.repeats == true else { return nil }
+            index = spec.hints.count - 1
+        }
+        for (i, hint) in spec.hints.enumerated() {
+            var text = "‹\(hint.name)›" + (hint.repeats ? "…" : "")
+            if hint.optional { text = "[" + text + "]" }
+            parts.append(.init(text: text, isCurrent: i == index))
+        }
+        return ArgumentHelp(parts: parts, summary: spec.hints[index].summary ?? spec.summary)
     }
 
     static func complete(_ root: CommandSpec, request: CompletionRequest, host: ShellHost) async -> [Completion] {
@@ -130,7 +201,10 @@ struct CompletionEngine: Sendable {
         let spec = resolved.spec
         let current = request.current
 
-        if let source = resolved.optionValue {
+        if let option = resolved.option {
+            // The value of an option: its own source, or nothing when it only has a hint
+            // (never the command's arguments, which don't belong there).
+            guard let source = option.argument else { return [] }
             return await values(of: source, request: request, host: host)
         }
         if current.hasPrefix("-") {

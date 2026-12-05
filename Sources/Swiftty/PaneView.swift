@@ -240,8 +240,14 @@ struct PromptBar: View {
                     PromptField(pane: pane, controller: controller)
                     PromptHint(pane: pane, plan: controller.plan)
                 }
+                if let help = controller.argumentHelp {
+                    ArgumentHelpRow(help: help)
+                        .padding(.leading, Self.fieldInset - 14)
+                        .transition(.opacity)
+                }
             }
         }
+        .animation(.snappy(duration: 0.15), value: controller.argumentHelp != nil)
         .onChange(of: pane.context) { controller.refreshPlan() }
         .onChange(of: pane.status) { controller.refreshPlan() }
         .padding(.horizontal, 14)
@@ -312,6 +318,37 @@ extension StatusPill.Tint {
         case .blue: .blue
         case .purple: .purple
         }
+    }
+}
+
+/// Under the prompt: the command as a signature with the argument being typed picked
+/// out, and what goes there. Comes from the plugins' argument hints.
+struct ArgumentHelpRow: View {
+    let help: CompletionEngine.ArgumentHelp
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                ForEach(Array(help.parts.enumerated()), id: \.offset) { _, part in
+                    Text(verbatim: part.text)
+                        .font(.system(size: 11.5, weight: part.isCurrent ? .semibold : .regular, design: .monospaced))
+                        .foregroundStyle(part.isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                }
+            }
+            .lineLimit(1)
+            .layoutPriority(1)
+            if let summary = help.summary {
+                Text(verbatim: summary)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(height: 16)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Argument hint")
     }
 }
 

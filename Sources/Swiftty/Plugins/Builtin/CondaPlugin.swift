@@ -41,22 +41,23 @@ struct CondaPlugin: SwifttyPlugin {
     var commands: [CommandSpec] {
         let envs = ArgumentSource.words(kind: .environment) { Self.environments($0) }
         let named: [CommandSpec.Option] = [
-            .init("-n", "--name", summary: "Environment name", argument: envs),
-            .init("-p", "--prefix", summary: "Environment folder", argument: .directories),
+            .init("-n", "--name", summary: "Environment name", argument: envs, hint: "environment"),
+            .init("-p", "--prefix", summary: "Environment folder", argument: .directories, hint: "folder"),
         ]
         let yes = CommandSpec.Option("-y", "--yes", summary: "Don't ask")
         let channel = CommandSpec.Option("-c", "--channel", summary: "Extra channel",
                                          argument: .oneOf(["conda-forge", "defaults", "bioconda", "pytorch", "nvidia"]))
         let subcommands = [
-            CommandSpec("activate", "Activate an environment", arguments: [envs]),
+            CommandSpec("activate", "Activate an environment", arguments: [envs],
+                        hints: [.init("environment", "The environment to activate; leave out for base", optional: true)]),
             CommandSpec("deactivate", "Leave the active environment", arguments: []),
             CommandSpec("create", "Create an environment", options: named + [yes, channel,
                 .init("--clone", summary: "Copy an environment", argument: envs),
-                .init("-f", "--file", summary: "Read packages from a file", argument: .files),
-            ], arguments: []),
+                .init("-f", "--file", summary: "Read packages from a file", argument: .files, hint: "file"),
+            ], arguments: [], hints: [.init("package", "Packages to put in it, e.g. python=3.12", optional: true, repeats: true)]),
             CommandSpec("install", "Install packages", options: named + [yes, channel,
-                .init("-f", "--file", summary: "Read packages from a file", argument: .files),
-            ], arguments: []),
+                .init("-f", "--file", summary: "Read packages from a file", argument: .files, hint: "file"),
+            ], arguments: [], hints: [.init("package", "What to install, e.g. numpy or numpy=2.1", repeats: true)]),
             CommandSpec("remove", "Remove packages", aliases: ["uninstall"], options: named + [yes,
                 .init("--all", summary: "Remove the whole environment"),
             ], arguments: []),
@@ -64,7 +65,8 @@ struct CondaPlugin: SwifttyPlugin {
                 .init("--all", summary: "Update everything"),
             ], arguments: []),
             CommandSpec("list", "List installed packages", options: named, arguments: []),
-            CommandSpec("search", "Search for packages", options: [channel], arguments: []),
+            CommandSpec("search", "Search for packages", options: [channel], arguments: [],
+                        hints: [.init("package", "A package name, or part of one")]),
             CommandSpec("run", "Run a command in an environment", options: named),
             CommandSpec("env", "Manage environments", subcommands: [
                 CommandSpec("list", "List environments", arguments: []),

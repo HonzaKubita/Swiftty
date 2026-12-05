@@ -10,11 +10,16 @@ struct CorePlugin: SwifttyPlugin {
     let symbol = "terminal"
 
     let commands = [
-        CommandSpec("cd", "Change folder", arguments: [.directories]),
+        CommandSpec("cd", "Change folder", arguments: [.directories],
+                    hints: [.init("folder", "Where to go; - goes back, nothing goes home", optional: true)]),
+        CommandSpec("export", "Set variables for this tab", arguments: [],
+                    hints: [.init("NAME=value", "A variable to set; nothing lists them all", optional: true, repeats: true)]),
+        CommandSpec("unset", "Remove variables from this tab", arguments: [],
+                    hints: [.init("NAME", "A variable to remove", repeats: true)]),
         CommandSpec("pushd", "Change folder, remembering this one", arguments: [.directories]),
         CommandSpec("rmdir", "Remove empty folders", arguments: [.directories]),
         CommandSpec("mkdir", "Make folders", options: [.init("-p", summary: "Make parent folders too")],
-                    arguments: [.directories]),
+                    arguments: [.directories], hints: [.init("folder", "The folder to make", repeats: true)]),
     ]
 
     func pills(for shell: ShellSnapshot) -> [StatusPill] {
