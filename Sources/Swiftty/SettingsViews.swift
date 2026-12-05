@@ -36,9 +36,9 @@ struct GeneralSettings: View {
                     UpdateSettings()
                 }
             }
-            Section("Shell Integration") {
-                LabeledContent("Supported shells", value: "zsh, bash 4.4+")
-                Text("New tabs start your login shell with Swiftty's prompt and command blocks, on this Mac and on other machines over ssh.")
+            Section("Shell") {
+                LabeledContent("Commands run by", value: "Swiftty itself")
+                Text("Swiftty reads the command line and starts programs directly. Lines it doesn't understand (pipes, loops, your zsh functions) run in zsh with the tab's folder and variables; ⌘Return runs any line that way.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

@@ -32,9 +32,8 @@ struct PaneView: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-
-            statusOverlay
         }
+        .environmentList(pane)
         .background(Color(nsColor: .textBackgroundColor))
         .animation(.spring(duration: 0.35, bounce: 0.15), value: pane.usesNativePrompt)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; relayout() }
@@ -52,26 +51,6 @@ struct PaneView: View {
     private func relayout() {
         pane.layout(size: size, promptHeight: barHeight)
     }
-
-    @ViewBuilder private var statusOverlay: some View {
-        switch pane.status {
-        case .failed(let message):
-            ContentUnavailableView("Can't start a shell", systemImage: "exclamationmark.triangle", description: Text(message))
-                .padding()
-                .glassEffect(.regular, in: .rect(cornerRadius: 20))
-                .padding(40)
-        case .exited(let code):
-            // Only seen when the shell failed before its first prompt (the tab stays to show why).
-            Label(pane.host.isLocal ? "The shell ended with code \(code)" : "The connection to \(pane.host.name) ended (code \(code))",
-                  systemImage: "power")
-                .font(.callout)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .glassEffect(.regular, in: .capsule)
-                .padding(.bottom, 16)
-        case .starting, .live:
-            EmptyView()
-        }
-    }
 }
 
 /// Finished commands as native cards in a native scroll view, then the running command.
@@ -85,11 +64,6 @@ struct BlockList: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Self.spacing) {
-                if !pane.preamble.isEmpty {
-                    OutputText(text: pane.preamble)
-                        .padding(.horizontal, PaneModel.outputInset)
-                        .foregroundStyle(.secondary)
-                }
                 ForEach(pane.blocks) { block in
                     BlockCard(pane: pane, block: block)
                         .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
@@ -139,7 +113,16 @@ struct BlockCard: View {
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .textSelection(.enabled)
                     .lineLimit(4)
+                if let note = block.note {
+                    // What Swiftty did itself: said in one line, not printed as text.
+                    Label(note.text, systemImage: note.symbol)
+                        .font(.system(size: 12))
+                        .foregroundStyle(note.isError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
                 Spacer(minLength: 12)
+                if block.viaZsh { ZshBadge() }
                 BlockBadge(exitCode: block.exitCode, duration: block.duration)
             }
             if !block.output.isEmpty {
@@ -175,6 +158,7 @@ struct LiveBlockCard: View {
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .lineLimit(2)
                 Spacer(minLength: 12)
+                if record.viaZsh { ZshBadge() }
                 ProgressView().controlSize(.mini)
             }
             TerminalHost(pane: pane)
@@ -182,6 +166,18 @@ struct LiveBlockCard: View {
                 .animation(nil, value: pane.liveRows)
         }
         .modifier(BlockCardStyle())
+    }
+}
+
+/// Marks a command that ran inside zsh instead of being started by Swiftty itself.
+struct ZshBadge: View {
+    var body: some View {
+        Text("zsh")
+            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(.purple)
+            .padding(.horizontal, 7).padding(.vertical, 2)
+            .background(.purple.opacity(0.12), in: .capsule)
+            .help("This line ran in zsh, with this tab's folder and variables")
     }
 }
 
@@ -237,9 +233,12 @@ struct PromptBar: View {
                         .foregroundStyle(.tint)
                         .frame(height: 19)
                     PromptField(pane: pane, controller: controller)
+                    PromptHint(pane: pane, plan: controller.plan)
                 }
             }
         }
+        .onChange(of: pane.context) { controller.refreshPlan() }
+        .onChange(of: pane.status) { controller.refreshPlan() }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
@@ -307,6 +306,50 @@ extension StatusPill.Tint {
         case .green: .green
         case .blue: .blue
         case .purple: .purple
+        }
+    }
+}
+
+/// Beside the prompt: how the line will run when Return is pressed, worked out as it is typed.
+struct PromptHint: View {
+    let pane: PaneModel
+    let plan: NativeShell.Plan
+
+    private var content: (symbol: String, text: String, tint: Color)? {
+        if pane.status == .starting { return ("hourglass", "Reading your environment…", .secondary) }
+        switch plan.action {
+        case .empty:
+            return nil
+        case .run(let path, let arguments, _):
+            var text = pane.shell.abbreviated(path)
+            if let alias = plan.alias { text = "alias for " + alias }
+            if let files = plan.globbed { text += " · \(files) of \(arguments.count) arguments from * ?" }
+            return ("play.fill", text, .secondary)
+        case .builtin(let name, _):
+            return ("swift", name == "cd" ? "Change folder" : "Swiftty's own \(name)", .secondary)
+        case .assign(let values):
+            return ("equal.circle", "Sets " + values.keys.sorted().joined(separator: ", "), .secondary)
+        case .zsh(let reason):
+            return ("terminal", "Runs in zsh: \(reason)", .purple)
+        case .notFound(_, let message):
+            return ("xmark.circle.fill", message + " · ⌘↩ tries zsh", .red)
+        case .incomplete(let message):
+            return ("ellipsis.circle", message, .orange)
+        }
+    }
+
+    var body: some View {
+        if let content {
+            Label(content.text, systemImage: content.symbol)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(content.tint)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: 320, alignment: .trailing)
+                .frame(height: 19)
+                .contentTransition(.opacity)
+                .animation(.snappy(duration: 0.15), value: content.text)
+                .help("Return runs the line this way. ⌘Return runs it in zsh.")
         }
     }
 }

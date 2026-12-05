@@ -12,6 +12,8 @@ final class PromptController: PromptTextViewDelegate {
     private(set) var suggestion: String?
     /// Caret x position in the prompt view, for anchoring the completion list.
     private(set) var caretX: CGFloat = 0
+    /// How the typed line will run (which program, a builtin, zsh, or not at all).
+    private(set) var plan = NativeShell.Plan(action: .empty)
 
     @ObservationIgnored weak var textView: PromptTextView?
     @ObservationIgnored private let pane: PaneModel
@@ -35,6 +37,7 @@ final class PromptController: PromptTextViewDelegate {
         pane.promptText = view.string
         historyIndex = nil
         suggestion = view.caretAtEnd ? history.suggestion(for: view.string).map { String($0.dropFirst(view.string.count)) } : nil
+        refreshPlan()
         guard !applying else { return }
         dismissedByUser = false
         // Arguments complete as you type (after "cd " the folders show up); the command
@@ -47,14 +50,42 @@ final class PromptController: PromptTextViewDelegate {
         }
     }
 
-    func promptSubmit(_ view: PromptTextView) {
+    func promptSubmit(_ view: PromptTextView, inZsh: Bool) {
         let text = view.string
         dismiss()
+        // A line that can't run (no such program, an open quote) stays, for fixing or ⌘Return.
+        guard pane.submit(text, inZsh: inZsh) else { return }
         suggestion = nil
         view.resetHistoryBrowsing()
         historyIndex = nil
         view.text = ""
-        pane.submit(text)
+    }
+
+    func promptShowEnvironment(_ view: PromptTextView) {
+        pane.showingEnvironment.toggle()
+    }
+
+    /// Work out again how the line will run, and color it to match. Called when the text
+    /// changes and when the shell does (another folder can hold another `./script`).
+    func refreshPlan() {
+        let text = textView?.string ?? pane.promptText
+        let plan = NativeShell.plan(text, state: pane.context)
+        if plan != self.plan { self.plan = plan }
+        let commandColor: NSColor = switch plan.action {
+        case .notFound: .systemRed
+        case .zsh: .systemPurple
+        default: .systemGreen
+        }
+        textView?.highlight(plan.spans.map { span in
+            let color: NSColor = switch span.kind {
+            case .command: commandColor
+            case .option: .systemTeal
+            case .string: .systemOrange
+            case .variable, .assignment: .systemBlue
+            case .shellSyntax: .systemPurple
+            }
+            return (span.range, color)
+        })
     }
 
     func promptCompletionKey(_ view: PromptTextView, _ key: PromptTextView.CompletionKey) -> Bool {
@@ -122,9 +153,8 @@ final class PromptController: PromptTextViewDelegate {
     func refreshCompletions(selectFirst: Bool = false) {
         guard let view = textView, !dismissedByUser || selectFirst else { return }
         let text = view.string, caret = view.caret
-        var shell = pane.shell
-        if shell.cwd.isEmpty { shell.cwd = shell.home ?? (shell.isLocal ? NSHomeDirectory() : "~") }
-        let host = pane.host.files
+        let shell = pane.shell
+        let host = ShellHost.local
         let engine = PluginRegistry.shared.engine
         let recent = history.recentCommandNames()
         completionTask?.cancel()

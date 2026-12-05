@@ -29,7 +29,6 @@ let package = Package(
         .executableTarget(
             name: "Swiftty",
             dependencies: ["CPty", "TerminalKit", .product(name: "Sparkle", package: "Sparkle")],
-            resources: [.copy("ShellIntegration")],
             // Sparkle.framework is embedded in Swiftty.app/Contents/Frameworks.
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),

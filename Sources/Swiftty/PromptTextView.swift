@@ -5,7 +5,9 @@ import SwiftUI
 @MainActor
 protocol PromptTextViewDelegate: AnyObject {
     func promptDidChange(_ view: PromptTextView)
-    func promptSubmit(_ view: PromptTextView)
+    /// Return was pressed; `inZsh` when it was ⌘Return (run the line in zsh).
+    func promptSubmit(_ view: PromptTextView, inZsh: Bool)
+    func promptShowEnvironment(_ view: PromptTextView)
     /// Return true if the key was handled by the completion list.
     func promptCompletionKey(_ view: PromptTextView, _ key: PromptTextView.CompletionKey) -> Bool
     func promptHistory(_ view: PromptTextView, older: Bool) -> String?
@@ -86,8 +88,12 @@ final class PromptTextView: NSTextView {
                 insertNewlineIgnoringFieldEditor(nil)
                 return
             }
+            if flags.contains(.command) {
+                promptDelegate?.promptSubmit(self, inZsh: true)
+                return
+            }
             if promptDelegate?.promptCompletionKey(self, .accept) == true { return }
-            promptDelegate?.promptSubmit(self)
+            promptDelegate?.promptSubmit(self, inZsh: false)
             return
         case 0x30 where plain: // tab
             if promptDelegate?.promptCompletionKey(self, .tab) == true { return }
@@ -151,6 +157,14 @@ final class PromptTextView: NSTextView {
             promptDelegate?.promptClearScreen(self)
             return true
         }
+        if flags == .command, event.keyCode == 0x24 || event.keyCode == 0x4C {
+            promptDelegate?.promptSubmit(self, inZsh: true)
+            return true
+        }
+        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "e" {
+            promptDelegate?.promptShowEnvironment(self)
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -169,6 +183,17 @@ final class PromptTextView: NSTextView {
     }
 
     func resetHistoryBrowsing() { historyDraft = nil }
+
+    /// Color parts of the text (the command name, quotes, variables) without touching the
+    /// text itself or its undo history.
+    func highlight(_ colors: [(range: NSRange, color: NSColor)]) {
+        guard let layoutManager else { return }
+        let length = (string as NSString).length
+        layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
+        for (range, color) in colors where range.length > 0 && NSMaxRange(range) <= length {
+            layoutManager.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: range)
+        }
+    }
 
     override var intrinsicContentSize: NSSize {
         guard let lm = layoutManager, let tc = textContainer else { return super.intrinsicContentSize }

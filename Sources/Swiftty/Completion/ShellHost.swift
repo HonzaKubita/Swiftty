@@ -115,23 +115,11 @@ actor ExecutableIndex {
     }
 }
 
-/// The PATH of the user's login shell on this Mac (apps get a minimal one from launchd).
+/// The user's login shell (its history file is the one Swiftty reads).
 enum LoginShell {
     static var executable: String {
         if let pw = getpwuid(getuid()), let shell = pw.pointee.pw_shell { return String(cString: shell) }
         return ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-    }
-
-    private static let pathTask = Task.detached(priority: .userInitiated) { () -> String in
-        let fallback = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        let out = Subprocess.run(executable, ["-l", "-c", "printf %s \"$PATH\""])
-        guard let out, out.contains("/") else { return fallback }
-        // Startup files may print before our output; PATH is the last line.
-        return out.split(whereSeparator: \.isNewline).last.map(String.init) ?? fallback
-    }
-
-    static var path: String {
-        get async { await pathTask.value }
     }
 }
 

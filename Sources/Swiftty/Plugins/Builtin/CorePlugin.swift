@@ -1,18 +1,13 @@
 import Foundation
 
-/// The basics every shell gets: the folder and exit-status pills, and the
-/// shell's own environment (home, PATH) that other features rely on.
+/// The basics every tab gets: the folder and exit-status pills, and completion for
+/// Swiftty's own commands.
 struct CorePlugin: SwifttyPlugin {
     static let id = "core"
     var id: String { Self.id }
     let name = "Shell"
     let summary = "Folder and exit status pills, completion for cd and other built-ins."
     let symbol = "terminal"
-
-    let probes = [
-        ShellProbe("core.home", #"printf %s "$HOME""#),
-        ShellProbe("core.path", #"printf %s "$PATH""#),
-    ]
 
     let commands = [
         CommandSpec("cd", "Change folder", arguments: [.directories]),

@@ -244,6 +244,18 @@ struct SwifttyCommands: Commands {
         CommandGroup(replacing: .help) {
             Button("Welcome to Swiftty") { NotificationCenter.default.post(name: .showWelcome, object: nil) }
         }
+        CommandMenu("Shell") {
+            let pane = state?.selectedTab?.pane
+            Button("Run in zsh") { if let pane { pane.submit(pane.promptText, inZsh: true) } }
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(pane == nil || pane?.shellState != .prompt)
+            Button("Show Variables") { pane?.showingEnvironment.toggle() }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(pane == nil)
+            Button("Clear") { pane?.clearScreen() }
+                .keyboardShortcut("k")
+                .disabled(pane == nil)
+        }
         CommandMenu("Tabs") {
             Button("Close Tab") { if let t = state?.selectedTab { state?.requestClose(t) } }
                 .disabled(state?.selectedTab == nil)

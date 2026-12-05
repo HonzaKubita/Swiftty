@@ -30,8 +30,9 @@ pid_t swiftty_spawn_on_pty(const char *path, char *const argv[], char *const env
     modes.c_cc[VREPRINT] = 18;
     modes.c_cc[VINTR] = 3;
     modes.c_cc[VQUIT] = 0x1c;
-    modes.c_cc[VSUSP] = 26;
-    modes.c_cc[VDSUSP] = 25;
+    // No ^Z: there is no shell behind the program to bring a stopped job back.
+    modes.c_cc[VSUSP] = _POSIX_VDISABLE;
+    modes.c_cc[VDSUSP] = _POSIX_VDISABLE;
     modes.c_cc[VSTART] = 17;
     modes.c_cc[VSTOP] = 19;
     modes.c_cc[VLNEXT] = 22;
@@ -56,7 +57,15 @@ pid_t swiftty_spawn_on_pty(const char *path, char *const argv[], char *const env
         // Nothing of the app's leaks into the program.
         for (int other = 3; other < 1024; other++) close(other);
         execve(path, argv, envp);
-        _exit(127);
+        if (errno == ENOEXEC) {
+            // A script without a "#!" line: run it with sh, as shells do.
+            char *script[258] = {"/bin/sh", (char *)path};
+            int n = 2;
+            for (int a = 1; argv[a] != NULL && n < 257; a++) script[n++] = argv[a];
+            script[n] = NULL;
+            execve("/bin/sh", script, envp);
+        }
+        _exit(errno == ENOENT ? 127 : 126);
     }
     fcntl(fd, F_SETFD, FD_CLOEXEC);
     *master = fd;

@@ -2,7 +2,7 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// One tab: a shell on a host.
+/// One tab: Swiftty's shell on this Mac, or ssh to another machine running in it.
 @MainActor
 @Observable
 final class TabModel: Identifiable, Hashable {
@@ -11,29 +11,26 @@ final class TabModel: Identifiable, Hashable {
     /// A name the person gave the tab, if any.
     var customName: String?
 
-    var host: HostModel { pane.host }
+    let host: HostModel
 
     init(host: HostModel, cwd: String?) {
-        pane = PaneModel(host: host, cwd: cwd)
+        self.host = host
+        pane = PaneModel(cwd: host.isLocal ? cwd : nil, ssh: host.destination)
     }
 
     /// What the tab is called: its custom name, else the running command, the folder, or the title.
     var title: String {
         if let customName, !customName.isEmpty { return customName }
         if let command = pane.runningCommand?.command, !command.isEmpty { return command }
-        if !pane.cwd.isEmpty {
-            if pane.cwd == pane.shell.home { return "~" }
-            return (pane.cwd as NSString).lastPathComponent
-        }
-        if !pane.title.isEmpty { return pane.title }
-        return host.isLocal ? "Shell" : host.name
+        if pane.cwd == pane.context.home { return "~" }
+        return (pane.cwd as NSString).lastPathComponent
     }
 
     /// The shell's folder, with the home directory shortened to "~".
-    var path: String { pane.cwd.isEmpty ? "" : pane.shell.abbreviated(pane.cwd) }
+    var path: String { pane.shell.abbreviated(pane.cwd) }
 
     /// True while a command runs in it (closing the tab would end that command).
-    var isBusy: Bool { pane.runningCommand != nil && pane.status == .live }
+    var isBusy: Bool { pane.runningCommand != nil }
 
     nonisolated static func == (a: TabModel, b: TabModel) -> Bool { a.id == b.id }
     nonisolated func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -89,7 +86,7 @@ final class WindowState {
         let cwd = selectedTab.flatMap { $0.host.id == host.id && !$0.pane.cwd.isEmpty ? $0.pane.cwd : nil }
         let tab = TabModel(host: host, cwd: cwd)
         tab.pane.onExit = { [weak self, weak tab] in
-            if let self, let tab { self.shellEnded(tab) }
+            if let self, let tab { self.remove(tab) }
         }
         // Next to the host's other tabs.
         if let last = tabs.lastIndex(where: { $0.host.id == host.id }) {
@@ -102,13 +99,6 @@ final class WindowState {
         return tab
     }
 
-    /// The shell ended by itself. A shell that never got to a prompt and failed (ssh that
-    /// couldn't connect, say) stays up, so what it printed can be read.
-    private func shellEnded(_ tab: TabModel) {
-        if case .exited(let code) = tab.pane.status, code != 0, !tab.pane.reachedPrompt { return }
-        remove(tab)
-    }
-
     /// Close a tab, asking first when a command is still running in it.
     func requestClose(_ tab: TabModel) {
         if tab.isBusy && app.settings.confirmCloseBusy {
@@ -118,7 +108,7 @@ final class WindowState {
         }
     }
 
-    /// Close a tab: its shell ends.
+    /// Close a tab: what runs in it ends.
     func close(_ tab: TabModel) {
         if closing == tab { closing = nil }
         tab.pane.stop()

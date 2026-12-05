@@ -12,8 +12,8 @@ struct CompletionEngine: Sendable {
 
     static let limit = 80
 
-    static let builtins = ["alias", "bg", "cd", "echo", "eval", "exec", "exit", "export", "fg", "history", "jobs",
-                           "kill", "popd", "pushd", "set", "source", "time", "type", "unalias", "unset", "wait", "which"]
+    /// Swiftty's own commands, and the zsh ones people reach for.
+    static let builtins = ["alias", "cd", "clear", "eval", "exit", "export", "source", "unalias", "unset"]
     /// Commands that run the command that follows them.
     static let wrappers: Set<String> = ["sudo", "command", "exec", "nohup", "time", "env", "xargs", "builtin", "noglob"]
 
@@ -91,9 +91,7 @@ struct CompletionEngine: Sendable {
             names.insert(name)
             if let summary = spec.summary { detail[name] = summary }
         }
-        var path = shell["core.path"]
-        if path == nil, host.isLocal { path = await LoginShell.path }
-        if let path {
+        if let path = shell["core.path"] {
             names.formUnion(await executables.names(path: path, host: host))
         } else {
             names.formUnion(recent)

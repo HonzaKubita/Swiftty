@@ -187,31 +187,12 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
     ]
 
     @Test(arguments: ["/bin/sh", "/bin/zsh", "/bin/bash"])
-    func reportRoundTrips(shell: String) throws {
-        let script = ShellReport.script(probes: Self.probes) + "printf before; _swiftty_report; printf after\n"
-        let out = try #require(Subprocess.run(shell, ["-c", script], cwd: "/usr"))
-        var scanner = ShellReportScanner()
-        let result = scanner.feed(Data(out.utf8))
-        #expect(String(decoding: result.passthrough, as: UTF8.self) == "beforeafter")
-        #expect(result.reports == [[
+    func probesReport(shell: String) throws {
+        let out = try #require(Subprocess.run(shell, ["-c", ShellReport.script(probes: Self.probes)], cwd: "/usr"))
+        #expect(ShellReport.decode(Data(out.utf8)) == [
             "t.plain": "hello world", "t.lines": "a\nb", "t.empty": "", "t.fails": "",
             "t.shared": "/usr", "t.sees": "1",
-        ]])
-    }
-
-    @Test func scannerHandlesAnySplit() {
-        let payload = Data("k\u{1f}v\u{1e}".utf8).base64EncodedString()
-        let stream = Data("ab\u{1b}[31mred\u{1b}]7337;swiftty;\(payload)\u{07}cd\u{1b}]7;file:///x\u{07}\u{1b}".utf8)
-        let plain = Data("ab\u{1b}[31mredcd\u{1b}]7;file:///x\u{07}\u{1b}".utf8)
-        for cut in 0...stream.count {
-            var scanner = ShellReportScanner()
-            let a = scanner.feed(stream.prefix(cut))
-            let b = scanner.feed(stream.dropFirst(cut))
-            // A lone trailing ESC is held back until the next chunk decides what it starts.
-            let c = scanner.feed(Data("x".utf8))
-            #expect(a.passthrough + b.passthrough + c.passthrough == plain + Data("x".utf8), "cut at \(cut)")
-            #expect(a.reports + b.reports == [["k": "v"]], "cut at \(cut)")
-        }
+        ])
     }
 
     @Test func realPluginsReportInARepository() async throws {
@@ -223,7 +204,6 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
         var values = await ShellReport.runLocally(probes: probes, cwd: dir.path)
         #expect(values["git.head"] == "trunk")
         #expect(values["git.refs"] == "refs/heads/other\nrefs/heads/trunk")
-        #expect(values["core.home"] == NSHomeDirectory())
 
         _ = Subprocess.run("/bin/sh", ["-c", "git switch -q other"], cwd: dir.path)
         values = await ShellReport.runLocally(probes: probes, cwd: dir.path)
@@ -297,14 +277,10 @@ private func complete(_ text: String, _ values: [String: String] = [:]) async ->
 }
 
 extension ShellReport {
-    /// Runs the probes as a shell would before a prompt, and reads back what they report.
+    /// Runs the probes as a tab does after a command.
     static func runLocally(probes: [ShellProbe], cwd: String) async -> [String: String] {
-        let script = script(probes: probes) + "_swiftty_report\n"
         let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
-        guard let out = Subprocess.run("/bin/sh", ["-c", script], cwd: cwd,
-                                       environment: ["PATH": path, "HOME": NSHomeDirectory()]) else { return [:] }
-        var scanner = ShellReportScanner()
-        return scanner.feed(Data(out.utf8)).reports.last ?? [:]
+        return await run(probes: probes, cwd: cwd, environment: ["PATH": path, "HOME": NSHomeDirectory()])
     }
 }
 
@@ -350,13 +326,6 @@ struct ShellProcessTests {
 }
 
 struct HostTests {
-    @Test func remoteCommandSurvivesTheLoginShell() throws {
-        // What sshd does with it: hand the string to the login shell's -c.
-        let script = "printf '%s|' \"it's\" 'a \"b\"' $((1+1)); printf done"
-        let out = Subprocess.run("/bin/sh", ["-c", SSH.remoteCommand(script)])
-        #expect(out == "it's|a \"b\"|2|done")
-    }
-
     @Test func refusesDestinationsSSHWouldReadAsOptions() {
         #expect(SSH.isValidDestination("me@devbox"))
         #expect(SSH.isValidDestination("vps-dev"))
