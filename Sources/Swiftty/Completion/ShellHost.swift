@@ -6,7 +6,8 @@ struct DirectoryEntry: Sendable, Hashable {
     var isExecutable = false
 }
 
-/// The file system of the machine a shell runs on: this Mac, or another machine over ssh.
+/// The file system of the machine a tab is on. Panes build one that asks their backend
+/// (see `PaneModel.files`); `local` reads this Mac's disk directly, for tests.
 struct ShellHost: Sendable {
     /// Identifies the machine (for caches).
     var id: String

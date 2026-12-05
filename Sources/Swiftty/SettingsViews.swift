@@ -211,7 +211,7 @@ struct HostsSettings: View {
                 }
             } footer: {
                 HStack(alignment: .top) {
-                    Text("Tabs on other machines run over ssh. Hosts in ~/.ssh/config are listed automatically.")
+                    Text("Tabs on other machines connect over ssh; the first time, Swiftty asks whether to install its backend there. Hosts in ~/.ssh/config are listed automatically.")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Add Host…") { adding = true }
@@ -238,7 +238,7 @@ struct AboutView: View {
             Text("Swiftty").font(.system(size: 28, weight: .bold, design: .rounded))
             Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1")")
                 .foregroundStyle(.secondary)
-            Text("A native macOS terminal with a real prompt and command blocks, instead of a text UI.")
+            Text("A native macOS terminal that is its own shell: a real prompt and command blocks, instead of a text UI.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: 300)

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds Swiftty.app, signs it with Developer ID, has Apple notarize it, staples
+# Builds Swiftty.app (with its Go backend), signs it with Developer ID, has Apple notarize it, staples
 # the ticket, signs the update for Sparkle, writes appcast.xml, and publishes a
 # GitHub release with both.
 #
@@ -35,7 +35,11 @@ echo "› Archiving"
 mkdir -p "$ARCHIVE/Products/Applications"
 ditto "$ROOT/build/Swiftty.app" "$ARCHIVE/Products/Applications/Swiftty.app"
 # Xcode re-signs everything with Developer ID on export; it needs a team-signed,
-# hardened-runtime app to start from.
+# hardened-runtime app to start from. The backend helpers are signed on their own
+# first: Apple's notary refuses an app with an unsigned program inside.
+for helper in "$ARCHIVE/Products/Applications/Swiftty.app"/Contents/Helpers/*; do
+    codesign --force --options runtime --timestamp=none --sign "$DEV_IDENTITY" "$helper"
+done
 codesign --force --deep --options runtime --timestamp=none --sign "$DEV_IDENTITY" \
     "$ARCHIVE/Products/Applications/Swiftty.app"
 cat > "$ARCHIVE/Info.plist" <<EOF

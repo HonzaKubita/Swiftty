@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build Swiftty and wrap it in a .app bundle at build/Swiftty.app.
+# Build Swiftty (the app, in Swift) and its backend (in Go), and wrap them in a .app
+# bundle at build/Swiftty.app. Needs Go for the backend (brew install go).
 # Usage: scripts/bundle.sh [debug|release]
 set -euo pipefail
 CONFIG="${1:-debug}"
@@ -15,10 +16,13 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Swiftty" "$APP/Contents/MacOS/Swiftty"
 [ -d "$BIN/Swiftty_Swiftty.bundle" ] && cp -R "$BIN/Swiftty_Swiftty.bundle" "$APP/Contents/Resources/"
-# The backend, for this Mac and for the servers it can be installed on.
+# The backend. The Mac builds are programs the app runs (and can install on other Macs),
+# so they sit with the app's code and get signed with it; the Linux builds are only ever
+# copied to servers, so they are plain resources.
 "$ROOT/scripts/build-backend.sh" >/dev/null
-mkdir -p "$APP/Contents/Resources/backend"
-cp "$ROOT"/build/backend/swiftty-backend-* "$APP/Contents/Resources/backend/"
+mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources/backend"
+cp "$ROOT"/build/backend/swiftty-backend-darwin-* "$APP/Contents/Helpers/"
+cp "$ROOT"/build/backend/swiftty-backend-linux-* "$APP/Contents/Resources/backend/"
 # Sparkle, for in-app updates.
 mkdir -p "$APP/Contents/Frameworks"
 ditto "$BIN/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
@@ -54,5 +58,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+for helper in "$APP"/Contents/Helpers/*; do codesign --force --sign - "$helper" >/dev/null 2>&1 || true; done
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
 echo "$APP"

@@ -1,7 +1,8 @@
 import Foundation
 import GhosttyVt
 
-/// A step of a shell command, reported by OSC 133 shell integration.
+/// A step of a command, from OSC 133 marks in the output. (Swiftty writes these marks
+/// itself around each command it runs; a shell's integration would write the same.)
 public enum SemanticPromptEvent: Sendable, Equatable {
     case promptStart
     case inputStart

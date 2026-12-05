@@ -93,6 +93,8 @@ enum Backend {
     static func binary(for platform: String) -> URL? {
         var folders: [URL] = []
         if let dir = ProcessInfo.processInfo.environment["SWIFTTY_BACKEND_DIR"] { folders.append(URL(fileURLWithPath: dir)) }
+        // In the app: the Mac builds are helpers (signed code), the Linux ones are resources.
+        folders.append(Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers"))
         if let resources = Bundle.main.resourceURL { folders.append(resources.appendingPathComponent("backend")) }
         #if DEBUG
         // Running from the source tree (tests): what scripts/build-backend.sh made.
@@ -100,7 +102,7 @@ enum Backend {
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("build/backend"))
         #endif
         return folders.map { $0.appendingPathComponent("swiftty-backend-" + platform) }
-            .first { FileManager.default.isExecutableFile(atPath: $0.path) || FileManager.default.fileExists(atPath: $0.path) }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// The platform name for what `uname -s` and `uname -m` print, when Swiftty has a backend for it.

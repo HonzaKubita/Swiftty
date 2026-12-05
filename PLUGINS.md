@@ -5,7 +5,7 @@ A plugin teaches Swiftty about one tool. It can contribute three things, all opt
 | | What it is | Where it shows |
 |---|---|---|
 | **Completions** | A spec of the tool's subcommands, options and argument values | The list above the prompt |
-| **Probes** | Small shell snippets that report state before every prompt | (invisible: they feed the other two) |
+| **Probes** | Small shell snippets that report state after every command | (invisible: they feed the other two) |
 | **Status pills** | Labels built from that state | The row above the prompt (folder, git branch, …) |
 
 There are two ways to write one:
@@ -15,7 +15,7 @@ There are two ways to write one:
 - **A Swift file** compiled into Swiftty, for plugins that need real logic, and for sharing with everyone
   through a pull request.
 
-Both can do the same three things, and both work on this Mac and on machines reached over ssh.
+Both can do the same three things, and both work on this Mac and on servers that have Swiftty's backend.
 
 ## The quick way: a JSON plugin
 
@@ -61,7 +61,7 @@ If a file has a mistake, Settings shows it with what's wrong and where.
 |---|---|
 | `id` | Required. Lowercase letters, digits, `-`, `_`. Must not be a built-in's id (`core`, `git`, `conda`). |
 | `name`, `summary`, `symbol` | How it appears in Settings. `symbol` is an [SF Symbol](https://developer.apple.com/sf-symbols/) name. |
-| `probes` | Name → shell snippet, run before every prompt. See [Probes](#probes) for the rules. |
+| `probes` | Name → shell snippet, run after every command. See [Probes](#probes) for the rules. |
 | `pills` | Each has `text`, and optionally `symbol`, `tint`, `help`, `when`. |
 | `commands` | Each has `name`, and optionally `summary`, `aliases`, `subcommands`, `options`, `arguments`. |
 
@@ -137,7 +137,7 @@ nonisolated static let builtins: [any SwifttyPlugin] = [
 ```
 
 That's all: it appears in Settings › Plugins with a switch, its pills join the row in list order, and its
-completions work on this Mac and on machines reached over ssh.
+completions work on this Mac and on servers that have Swiftty's backend.
 
 ### Completions
 
@@ -166,23 +166,30 @@ front of your command are skipped for you.
 
 ## Probes
 
-A probe is a line or two of shell whose standard output Swiftty reads **before every prompt**. That is what
-keeps pills current: change branch, activate an environment, and the next prompt already knows.
+A probe is a line or two of shell whose standard output Swiftty reads **after every command**, and whenever
+the tab's folder or variables change. That is what keeps pills current: change branch, activate an
+environment, and the pills follow.
+
+Swiftty has no shell of its own to run them in, so its backend runs all the probes together in one `sh`,
+in the tab's folder and with the tab's variables.
 
 ```swift
 ShellProbe("git.head", "git symbolic-ref --quiet --short HEAD 2>/dev/null")
 ```
 
-Rules, because the prompt waits for every probe:
+Rules:
 
-- **Be fast**: a few milliseconds. Read a file or a variable rather than starting a slow program
-  (`conda env list` takes a second; reading `~/.conda/environments.txt` is instant).
-- **POSIX `sh` syntax only.** The same text runs inside zsh and bash.
+- **Be fast**: a few milliseconds. The prompt doesn't wait for probes, but the pills are stale until they
+  finish. Read a file or a variable rather than starting a slow program (`conda env list` takes a second;
+  reading `~/.conda/environments.txt` is instant).
+- **POSIX `sh` syntax only.** Probes run in `/bin/sh`, on Macs and on Linux servers alike.
+- **Only exported variables are visible** (`$CONDA_DEFAULT_ENV`, `$VIRTUAL_ENV`, `$PWD`). There are no
+  shell-local variables, aliases or functions to look at.
 - **Print nothing when there's nothing to say.** stderr is discarded.
-- **Don't change anything.** Probes run in a subshell and can't set the user's variables anyway.
+- **Don't change anything.** Probes run in their own `sh` and can't set the tab's variables anyway.
 - Name the key `<plugin id>.<name>`.
 
-A plugin's probes run in order in one subshell, so a later one can reuse a variable an earlier one set
+Probes run in order in that one `sh`, so a later one can reuse a variable an earlier one set
 (prefix such variables with `_swiftty_`).
 
 Read the output back from a `ShellSnapshot`:
@@ -194,8 +201,8 @@ shell.cwd, shell.home, shell.isLocal, shell.lastExitCode
 shell.abbreviated(path)    // "/Users/me/x" → "~/x"
 ```
 
-Probes are the only way a plugin learns about the shell, which is why plugins work unchanged over ssh: the
-output travels in the terminal stream itself (see [`ShellReport.swift`](Sources/Swiftty/Plugins/ShellReport.swift)).
+Probes are the only way a plugin learns about the shell, which is why plugins work unchanged on servers: the
+backend there runs them and sends back what they printed (see [`ShellReport.swift`](Sources/Swiftty/Plugins/ShellReport.swift)).
 
 ### Status pills
 
@@ -218,5 +225,5 @@ the completions and pills.
 swift test
 ```
 
-To try it in the app, build with `scripts/bundle.sh` and open a **new tab**: a shell learns its probes when it
-starts.
+To try it in the app, build with `scripts/bundle.sh` (it needs Go, for the backend) and run any command:
+probes are read from the enabled plugins each time they run.

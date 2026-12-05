@@ -5,8 +5,8 @@
 <h1 align="center">Swiftty</h1>
 
 <p align="center">
-  <b>A native Mac terminal with a real text-field prompt and command blocks.</b><br>
-  Built in Swift with native macOS controls and Liquid Glass. No text UI: the prompt, completions and status are real, GPU-drawn interface.
+  <b>A native Mac terminal that is its own shell.</b><br>
+  Built in Swift with native macOS controls and Liquid Glass. No text UI: the prompt, completions and status are real, GPU-drawn interface, and there is no zsh or bash drawing a prompt underneath.
 </p>
 
 <p align="center">
@@ -17,27 +17,38 @@
   <img src=".github/screenshot.png" alt="Swiftty showing command blocks, a failed command, and the native prompt" width="860">
 </p>
 
+> [!NOTE]
+> This page describes `main`, which is ahead of the latest release. Release 0.3.0 is an earlier design built on
+> the Rex server; its code lives on the [`legacy-rex`](https://github.com/HonzaKubita/Swiftty/tree/legacy-rex) branch.
+> To try what is described here, [build it yourself](#building-from-source).
+
 ## Features
 
 - **A prompt that edits like a Mac.** The command line is a real macOS text field: select with the mouse, ⌥/⌘-arrow navigation, undo, Look Up, and dictation all work as they do everywhere else.
-- **Command blocks.** Every command becomes its own card with its exit status and how long it took. Output is native, selectable text you can copy, drag, or search, and failed commands are outlined in red.
+- **Swiftty runs your commands itself.** It reads the line, finds the program and starts it directly. There is no shell process behind a tab; Swiftty keeps the folder and the variables.
+- **You see how a line will run before you run it.** As you type, the prompt colors the command and says what will happen: the program's full path, "Change folder", "Runs in zsh: a pipe", or in red that there is no such program. A line that can't run stays in the prompt instead of printing an error.
+- **zsh when you need it.** Pipes, redirection, loops and the functions from your `.zshrc` (`conda activate`, `nvm use`) run in zsh with the tab's folder and variables, and what zsh changes comes back to the tab. <kbd>⌘</kbd> <kbd>Return</kbd> runs any line that way.
+- **Command blocks.** Every command becomes its own card with its exit status and how long it took. Output is native, selectable text you can copy, drag, or search, and failed commands are outlined in red. Swiftty's own commands (`cd`, `export`) answer in one line instead of printing text.
 - **Completions as you type.** After a command, matching files and folders appear right away. <kbd>Tab</kbd> moves through them, <kbd>Return</kbd> uses one, and <kbd>Return</kbd> with nothing picked runs the command. Grey inline suggestions come from your history; <kbd>→</kbd> accepts them.
+- **Pick between programs with the same name.** When your PATH holds two `python3`, the prompt shows which one will run, and <kbd>⌥</kbd> <kbd>Tab</kbd> switches to the next for that tab.
+- **Variables as a list.** <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> shows the tab's environment in a filterable list; <kbd>Return</kbd> edits one in the prompt.
 - **Fast, faithful terminal.** Full-screen programs like `vim`, `htop`, and `less` get a GPU-drawn terminal powered by Ghostty's terminal engine.
-- **Local and remote in one window.** Put tabs on this Mac and, over ssh, on a Linux server side by side, with the same prompt, blocks and completions on both. The sidebar groups them by machine.
+- **The same on your servers.** Over ssh, Swiftty can put its small backend on a Linux or macOS server, and tabs there get the same prompt, blocks and completions. The sidebar groups tabs by machine.
 - **Quick Terminal.** Press a global hotkey from any app for a full-screen terminal on the display under your pointer. Its tabs keep running while it's hidden. Swiftty can even stay out of the Dock when no other window is open.
 - **Safari-style tabs** in the toolbar, rename any tab with a double-click.
 
 ## Requirements
 
 - macOS 27 or later on a Mac with Apple silicon.
-- For the native prompt and command blocks: **zsh** (the macOS default) or **bash 4.4+**. Other shells work as a regular terminal.
+- No shell setup. zsh (the macOS default) is used for the lines Swiftty hands over, and bash where there is no zsh.
+- For tabs on a server: ssh access to a Linux or macOS machine, Intel or ARM. Other systems work as plain ssh.
 
 ## Install
 
 1. Download the zip from the [latest release](https://github.com/HonzaKubita/Swiftty/releases/latest) and unzip it.
 2. Move **Swiftty** to your Applications folder and open it.
 
-Swiftty is signed and notarized by Apple, so it opens without warnings. Nothing else needs installing.
+Releases are signed and notarized by Apple, so they open without warnings. Nothing else needs installing.
 
 ### Updates
 
@@ -49,6 +60,10 @@ Swiftty keeps itself up to date: it checks for new versions automatically and in
 
 | Shortcut | Action |
 | --- | --- |
+| <kbd>Return</kbd> | Run the line |
+| <kbd>⌘</kbd> <kbd>Return</kbd> | Run the line in zsh |
+| <kbd>⌥</kbd> <kbd>Tab</kbd> | Use the next program with the same name |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Show the tab's variables |
 | <kbd>⌘</kbd> <kbd>T</kbd> | New tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | New tab on… (pick the machine) |
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close tab |
@@ -62,23 +77,75 @@ Swiftty keeps itself up to date: it checks for new versions automatically and in
 
 In the prompt, <kbd>⇧</kbd> <kbd>Return</kbd> adds a new line, <kbd>↑</kbd> / <kbd>↓</kbd> browse your history, and <kbd>Esc</kbd> hides the completions.
 
+### How a line runs
+
+Swiftty's own command language is small on purpose:
+
+| You type | What happens |
+| --- | --- |
+| `git status`, `./build.sh --fast` | The program starts directly, with its arguments. |
+| `"two words"`, `'as is'`, `a\ b` | Quotes and backslashes group words. |
+| `$HOME`, `${NAME}`, `$?`, `~` | Variables, the last exit code and the home folder are filled in. |
+| `*.log`, `file?.txt` | File names are matched. |
+| `NAME=value command` | The variable is set for that one command. `NAME=value` alone sets it for the tab. |
+| `cd`, `export`, `unset`, `clear`, `exit` | Swiftty does these itself. A folder's path by itself goes there. |
+| `ll`, `gst` | Aliases from your zsh are known and expanded. |
+| `ls \| wc -l`, `make && make test`, `cmd > file`, `$(…)`, `for …`, `source …`, your zsh functions | The whole line runs in zsh, marked with a **zsh** badge. |
+
+When a line runs in zsh, it starts with the tab's folder and variables, and when it ends, zsh's folder, variables,
+aliases and functions come back. So `conda activate base` or `cd build && export CC=clang` change the tab as you
+would expect. Your `.zshrc` runs each time, so such a line starts a little slower than a direct one.
+
+Some things a shell does are not there yet: there is no <kbd>⌃</kbd> <kbd>Z</kbd> and no background jobs outside
+a zsh line, and a zsh line that ends in `exit` does not hand its changes back.
+
 ### Other machines
 
-Tabs can run on other machines over ssh, with your keys and `~/.ssh/config`. Nothing needs installing there:
-Swiftty sets up its prompt, blocks and completions when a tab opens.
+Tabs can run on other machines over ssh, with your keys and `~/.ssh/config`.
 
 - Hosts named in `~/.ssh/config` are listed already.
 - To add another, open the **Hosts** menu at the bottom of the sidebar and choose **Add Host…**, then enter `you@devbox`.
 
 Press <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> to pick the machine for a new tab, or use the **+** next to a machine's name in the sidebar.
-The first tab on a host signs in as ssh normally does (password, key passphrase, host key question); further tabs
-reuse that connection and open at once.
 
-Shells belong to their tab: closing a tab, a window, or Swiftty ends them. Swiftty asks first when a command is still running.
+The first time you open a tab on a host:
 
-### Shell integration
+1. ssh connects in the tab, so passwords, key passphrases and host-key questions work as they always do.
+2. Swiftty checks what the machine is and asks whether it may install its backend there. <kbd>Return</kbd> installs, <kbd>Esc</kbd> declines.
+3. Installing copies one file of about 3 MB to `~/.local/share/swiftty/` on the server, over the same ssh connection. Nothing else is changed, nothing keeps running when no tab uses it, and deleting that folder removes it.
 
-To draw its prompt and blocks, Swiftty starts your shell with a small integration script. It's written to `~/.cache/swiftty/shell` on the machine the shell runs on (this Mac, or the one you ssh to) and loads your usual `.zshrc` / `.bashrc` first, so your setup keeps working. Your shell's own prompt is hidden while Swiftty's is shown.
+From then on, tabs on that host open straight into Swiftty's prompt and reuse the connection. If you decline, or the
+machine is not Linux or macOS on Intel or ARM, the tab is plain ssh with the server's own shell.
+
+> [!WARNING]
+> Tabs on servers are new. They have been tried against a stand-in on a Mac, not yet against real servers.
+
+Programs belong to their tab: closing a tab, a window, or Swiftty ends them. Swiftty asks first when a command is still running.
+
+## How it is built
+
+Swiftty is two programs:
+
+- **The app** (Swift, in `Sources/`) draws everything and takes your typing.
+- **The backend** (Go, in `backend/`) is the shell: it keeps a tab's folder and variables, reads command lines,
+  starts programs on pseudo-terminals, hands lines to zsh, and lists files for completion.
+
+Each tab has its own backend. On this Mac it is a child process of the app; on a server it is started through ssh.
+Either way the two talk over the backend's standard input and output, in small length-prefixed messages described
+at the top of [`backend/main.go`](backend/main.go).
+
+### Building from source
+
+You need Xcode 27, [Zig](https://ziglang.org) (for Ghostty's terminal engine) and [Go](https://go.dev) (for the backend):
+
+```bash
+brew install zig go
+scripts/build-ghostty.sh     # once: fetches and builds libghostty-vt
+scripts/bundle.sh release    # builds the backend and the app into build/Swiftty.app
+```
+
+`swift test` runs the app's tests (run `scripts/build-backend.sh` first; two of them talk to a real backend),
+and `go test ./...` in `backend/` runs the backend's.
 
 ## Plugins
 
@@ -96,4 +163,4 @@ Swiftty is available under the [MIT License](LICENSE).
 
 ## Acknowledgements
 
-- [Ghostty](https://ghostty.org)'s libghostty-vt is the terminal engine, and [Sparkle](https://sparkle-project.org) delivers updates. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- [Ghostty](https://ghostty.org)'s libghostty-vt is the terminal engine, [Sparkle](https://sparkle-project.org) delivers updates, and the backend is built with [Go](https://go.dev). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -15,7 +15,7 @@ struct OnboardingView: View {
                     .shadow(color: .black.opacity(0.2), radius: 10, y: 5)
                 Text("Welcome to Swiftty")
                     .font(.system(size: 26, weight: .bold, design: .rounded))
-                Text("A native Mac terminal with a real text-field prompt and command blocks.")
+                Text("A native Mac terminal that is its own shell, with a real text-field prompt and command blocks.")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
@@ -23,10 +23,12 @@ struct OnboardingView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Feature(symbol: "character.cursor.ibeam", title: "A prompt that edits like a Mac",
                         text: "Selection, ⌥/⌘ navigation, undo, and completions that open as you type.")
+                Feature(symbol: "play.circle", title: "Swiftty runs your commands itself",
+                        text: "The prompt shows how a line will run as you type. Pipes and your zsh functions run in zsh; ⌘Return sends any line there.")
                 Feature(symbol: "square.stack", title: "Command blocks",
                         text: "Every command gets its own card with selectable output, exit status and timing.")
                 Feature(symbol: "server.rack", title: "Local and remote",
-                        text: "Tabs on this Mac and, over ssh, on other machines. ⌘⇧T picks where a new tab opens.")
+                        text: "Tabs on this Mac and on your servers: over ssh, Swiftty can install its small backend there. ⌘⇧T picks the machine.")
                 Feature(symbol: "rectangle.inset.filled.on.rectangle", title: "Quick Terminal",
                         text: "Press \(app.settings.hotkey.display) anywhere for a full-screen terminal.")
             }

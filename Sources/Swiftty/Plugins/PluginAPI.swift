@@ -3,12 +3,12 @@ import Foundation
 // The plugin API. A plugin teaches Swiftty about one program or tool:
 //
 //   • `commands` — completions for its command line, as a declarative spec
-//   • `probes`   — small shell snippets that report state before every prompt
+//   • `probes`   — small shell snippets that report state after every command
 //   • `pills`    — status pills above the prompt, built from that state
 //
 // Plugins are plain value types with no access to the UI or to the shell's terminal. Everything
 // they know about the shell comes from `ShellSnapshot`, so the same plugin
-// works for shells on this Mac and on machines reached over ssh.
+// works for tabs on this Mac and on servers running Swiftty's backend.
 //
 // Users can also add plugins without rebuilding, as JSON files (see UserPlugin.swift).
 //
@@ -24,7 +24,7 @@ protocol SwifttyPlugin: Sendable {
     /// SF Symbol shown in Settings.
     var symbol: String { get }
 
-    /// Shell snippets run before every prompt, on the machine the shell runs on.
+    /// Shell snippets run after every command, on the machine the tab is on.
     var probes: [ShellProbe] { get }
     /// Completion specs for the commands this plugin knows.
     var commands: [CommandSpec] { get }
@@ -41,13 +41,13 @@ extension SwifttyPlugin {
 
 // MARK: - Shell state
 
-/// A shell snippet whose standard output Swiftty reads before every prompt.
+/// A shell snippet whose standard output Swiftty reads after every command.
 ///
-/// It runs inside the user's shell (zsh or bash), so it sees the shell's
-/// variables and working directory. Rules:
-///   • POSIX sh syntax only — the same text runs in zsh and bash.
-///   • It must be fast (a few milliseconds): the prompt waits for it.
-///   • It must not change shell state; it runs in a subshell.
+/// The backend runs all probes in one `/bin/sh`, in the tab's folder and with its
+/// (exported) variables. Rules:
+///   • POSIX sh syntax only.
+///   • It should be fast (a few milliseconds): the pills are stale until it finishes.
+///   • It can't change the tab's state; it runs in its own sh.
 ///   • Print nothing when there is nothing to report. stderr is discarded.
 struct ShellProbe: Sendable, Hashable {
     /// "<plugin id>.<name>", e.g. "git.branch". Read it back with `shell["git.branch"]`.
@@ -66,7 +66,7 @@ struct ShellSnapshot: Sendable, Equatable {
     var cwd = ""
     /// The user's home directory on the shell's machine, when known.
     var home: String?
-    /// False when the shell runs on another machine (over ssh).
+    /// False when the tab is on another machine (its backend runs there, over ssh).
     var isLocal = true
     /// Exit code of the last finished command.
     var lastExitCode: Int32?

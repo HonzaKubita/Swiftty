@@ -1,7 +1,7 @@
 import Foundation
 
-/// Runs the plugins' probes for a tab: after every command, Swiftty runs them itself in
-/// one `sh`, in the tab's folder and with its environment, and reads what they print as
+/// The plugins' probes as one `sh` script. After every command the tab's backend runs it,
+/// in the tab's folder and with its variables, and Swiftty reads what the probes print as
 ///
 ///     key US value RS key US value RS …
 enum ShellReport {
@@ -28,7 +28,7 @@ enum ShellReport {
         return values
     }
 
-    /// Run the probes in `cwd` with `environment` and return what each printed.
+    /// Run the probes on this Mac, without a backend (tests use this).
     static func run(probes: [ShellProbe], cwd: String, environment: [String: String]? = nil) async -> [String: String] {
         guard !probes.isEmpty else { return [:] }
         let script = script(probes: probes)
