@@ -54,6 +54,20 @@
   .show video, .show img { display: block; width: 100%; height: auto; border-radius: 22px; }
   .show .media { margin-top: 32px; }
   .grid { margin-top: 32px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .grid img { cursor: zoom-in; }
+  .grid img:focus-visible { outline: 3px solid #f05a33; outline-offset: 3px; }
+  /* A picture opened big: a copy of it grows from where the small one sits. */
+  .zoom-shade {
+    position: fixed; inset: 0; z-index: 10; background: rgba(250, 248, 245, .9);
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+    opacity: 0; transition: opacity .3s ease; cursor: zoom-out;
+  }
+  .zoom-shade.on { opacity: 1; }
+  .zoom-copy {
+    position: fixed; z-index: 11; margin: 0; max-width: none; transform-origin: 0 0; cursor: zoom-out;
+    border-radius: 22px; transition: transform .38s cubic-bezier(.2, .8, .2, 1); will-change: transform;
+  }
+  @media (prefers-reduced-motion: reduce) { .zoom-shade, .zoom-copy { transition: none; } }
   .grid figcaption { margin-top: 10px; font-size: 14px; color: #9a928a; }
   .why { max-width: 660px; margin: 0 auto; padding: 72px 0 24px; }
   .why h2 { text-align: center; margin-bottom: 28px; }
@@ -138,6 +152,52 @@
 <script>
   // The scroll hint fades once you have started scrolling.
   addEventListener('scroll', () => document.getElementById('more').classList.toggle('gone', scrollY > 40), { passive: true });
+  // A click on a picture opens it big, growing out of its place; a click, Esc or scrolling puts it back.
+  (() => {
+    let open = null;
+    const close = () => {
+      if (!open) return;
+      const { img, copy, shade } = open;
+      open = null;
+      const done = () => { copy.remove(); shade.remove(); img.style.visibility = ''; };
+      shade.classList.remove('on');
+      copy.style.transform = 'none';
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) done();
+      else { copy.addEventListener('transitionend', done, { once: true }); setTimeout(done, 500); }
+    };
+    const show = img => {
+      if (open) return;
+      const r = img.getBoundingClientRect(), gap = Math.min(innerWidth, innerHeight) < 700 ? 12 : 40;
+      const scale = Math.min((innerWidth - 2 * gap) / r.width, (innerHeight - 2 * gap) / r.height, img.naturalWidth / r.width);
+      if (scale <= 1.05) return;   // already as big as it gets (a phone)
+      const shade = document.createElement('div');
+      shade.className = 'zoom-shade';
+      const copy = img.cloneNode();
+      copy.className = 'zoom-copy';
+      copy.removeAttribute('loading'); copy.removeAttribute('tabindex');
+      Object.assign(copy.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px',
+                                  borderRadius: 22 / scale + 'px' });
+      document.body.append(shade, copy);
+      img.style.visibility = 'hidden';
+      open = { img, copy, shade };
+      const x = (innerWidth - r.width * scale) / 2 - r.left, y = (innerHeight - r.height * scale) / 2 - r.top;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        shade.classList.add('on');
+        copy.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+      }));
+      shade.onclick = copy.onclick = close;
+    };
+    for (const img of document.querySelectorAll('.grid img')) {
+      img.tabIndex = 0;
+      img.setAttribute('role', 'button');
+      img.addEventListener('click', () => show(img));
+      img.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open ? close() : show(img); } });
+    }
+    addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    addEventListener('scroll', close, { passive: true });
+    addEventListener('resize', close);
+  })();
+
   // Link straight to the latest release's disk image (or zip, for older releases).
   fetch('https://api.github.com/repos/HonzaKubita/Swiftty/releases/latest')
     .then(r => (r.ok ? r.json() : null))
