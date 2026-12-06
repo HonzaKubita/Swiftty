@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // What the app and swiftty-backend say to each other (see backend/main.go).
 
@@ -85,6 +86,13 @@ struct BackendMessage: Decodable, Sendable {
     var bytes: Data?
 }
 
+extension Logger {
+    /// One of Swiftty's logs in Console, by what it is about ("backend", "plugins").
+    static func swiftty(_ category: String) -> Logger {
+        Logger(subsystem: Bundle.main.bundleIdentifier ?? "io.github.honzakubita.Swiftty", category: category)
+    }
+}
+
 extension Notification.Name {
     /// A machine's startup file (~/.swifttyrc) was saved; the object is the machine ("local", "ssh:host").
     static let startupFileChanged = Notification.Name("SwifttyStartupFileChanged")
@@ -101,21 +109,39 @@ enum Backend {
     static let localPlatform = "darwin-amd64"
     #endif
 
+    /// What goes wrong between the app and a backend, in Console.
+    static let log = Logger.swiftty("backend")
+
     /// The backend built for a platform ("linux-amd64"), from the app's resources.
     static func binary(for platform: String) -> URL? {
-        var folders: [URL] = []
-        if let dir = ProcessInfo.processInfo.environment["SWIFTTY_BACKEND_DIR"] { folders.append(URL(fileURLWithPath: dir)) }
-        // In the app: the Mac builds are helpers (signed code), the Linux ones are resources.
-        folders.append(Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers"))
-        if let resources = Bundle.main.resourceURL { folders.append(resources.appendingPathComponent("backend")) }
-        #if DEBUG
-        // Running from the source tree (tests): what scripts/build-backend.sh made.
-        folders.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("build/backend"))
-        #endif
-        return folders.map { $0.appendingPathComponent("swiftty-backend-" + platform) }
+        folders.map { $0.appendingPathComponent("swiftty-backend-" + platform) }
             .first { FileManager.default.fileExists(atPath: $0.path) }
     }
+
+    /// Where the app carries its backends: the Mac builds are helpers (signed code), the
+    /// Linux ones are resources.
+    private static var bundled: [URL] {
+        var folders = [Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")]
+        if let resources = Bundle.main.resourceURL { folders.append(resources.appendingPathComponent("backend")) }
+        return folders
+    }
+
+    #if DEBUG
+    /// The folders a backend is looked for in, in order. Development builds also look
+    /// outside the app: first in the folder SWIFTTY_BACKEND_DIR names, and last in the
+    /// source tree, for what scripts/build-backend.sh made (`swift test` has no app
+    /// around it).
+    private static var folders: [URL] {
+        let named = ProcessInfo.processInfo.environment["SWIFTTY_BACKEND_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let built = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("build/backend")
+        return (named.map { [$0] } ?? []) + bundled + [built]
+    }
+    #else
+    /// The folders a backend is looked for in, in order. What is found is run on this
+    /// Mac and copied to servers, so a shipped app looks nowhere but inside itself.
+    private static var folders: [URL] { bundled }
+    #endif
 
     /// The platform name for what `uname -s` and `uname -m` print, when Swiftty has a backend for it.
     static func platform(system: String, machine: String) -> String? {

@@ -1,51 +1,56 @@
 import AppKit
 import SwiftUI
 
-/// One Swiftty window: tabs in the toolbar (Safari style) and in the sidebar, grouped by
-/// the host they run on.
+/// One Swiftty window, for as long as it is open: its state is made when the window
+/// appears, and the shells in it end when the window closes.
 struct TerminalWindowView: View {
+    /// What the window was opened for.
+    let request: WindowRequest
     @Environment(AppModel.self) private var app
+    @Environment(\.dismiss) private var dismiss
     @State private var state: WindowState?
-    @State private var nsWindow: NSWindow?
-    @State private var addingHost = false
+
+    var body: some View {
+        ZStack {
+            if let state {
+                TerminalWindowContent(state: state)
+            } else {
+                Color(nsColor: .textBackgroundColor)
+            }
+        }
+        .onAppear { if state == nil { state = app.windowOpened(request) } }
+        // The window closed (its close button, Close Window, or its last tab went).
+        .onDisappear { if let state { app.windowClosed(state) } }
+        // The last tab closed: the window goes with it.
+        .onChange(of: state?.isEmpty) { if state?.isEmpty == true { dismiss() } }
+    }
+}
+
+/// A window's contents: tabs in the toolbar (Safari style) and in the sidebar, grouped by
+/// the host they run on.
+private struct TerminalWindowContent: View {
+    @Bindable var state: WindowState
+    @Environment(AppModel.self) private var app
+    @Environment(\.appearsActive) private var appearsActive
     @State private var detailWidth: CGFloat = 800
-    @State private var showingWelcome = false
-    @State private var startupFile: StartupFile?
-    /// The version whose notes the What's New sheet shows.
-    @State private var whatsNew: String?
-    /// The startup file's sheet is the one-time offer, not something the person asked for.
-    @State private var offeringStartupFile = false
-    @State private var sidebar: NavigationSplitViewVisibility = {
-        #if DEBUG
-        // SWIFTTY_DEBUG_SIDEBAR=hidden: start with the sidebar collapsed.
-        if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SIDEBAR"] == "hidden" { return .detailOnly }
-        #endif
-        return .all
-    }()
+    @State private var sidebar = NavigationSplitViewVisibility.all
 
     /// The width the tab strip may take in the toolbar. With the sidebar collapsed, the
     /// window's buttons and the sidebar button sit in the same toolbar and need their room:
     /// a strip wider than what is left gets moved into the toolbar's overflow menu whole.
     private var tabStripWidth: CGFloat {
-        #if DEBUG
-        if let reserve = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_STRIP_RESERVE"].flatMap(Double.init) {
-            return max(300, detailWidth - 48 - (sidebar == .detailOnly ? reserve : 0))
-        }
-        #endif
-        return max(300, detailWidth - 48 - (sidebar == .detailOnly ? 140 : 0))
+        max(300, detailWidth - 48 - (sidebar == .detailOnly ? 140 : 0))
     }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebar) {
-            if let state {
-                TabsSidebar(state: state, addingHost: $addingHost)
-                    .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
-            }
+            TabsSidebar(state: state)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
         } detail: {
             detail
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
                 .toolbar {
-                    if let state, !state.tabs.isEmpty {
+                    if !state.tabs.isEmpty {
                         ToolbarItem(placement: .principal) {
                             TabStrip(state: state, width: tabStripWidth)
                         }
@@ -53,85 +58,30 @@ struct TerminalWindowView: View {
                     }
                 }
         }
-        .navigationTitle(state?.selectedTab?.title ?? "Swiftty")
+        .navigationTitle(state.selectedTab?.title ?? "Swiftty")
         .toolbar(removing: .title)
         .hostPicker(state)
         .closeConfirmation(state)
-        .sheet(isPresented: $addingHost) { AddHostSheet() }
-        .sheet(isPresented: $showingWelcome) { OnboardingView() }
-        .sheet(item: $startupFile) { StartupFileSheet(file: $0, dismissTitle: offeringStartupFile ? "Not Now" : "Cancel") }
-        .sheet(isPresented: Binding(get: { whatsNew != nil }, set: { if !$0 { whatsNew = nil } }), onDismiss: offerStartupFile) {
-            WhatsNewView(notes: .carried, version: whatsNew ?? ReleaseNotes.current)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .showWhatsNew)) { _ in
-            if nsWindow?.isKeyWindow == true || app.normalWindowCount <= 1 { whatsNew = ReleaseNotes.current }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .showStartupFile)) { _ in
-            guard nsWindow?.isKeyWindow == true, let pane = state?.selectedTab?.pane else { return }
-            offeringStartupFile = false
-            startupFile = StartupFile(pane: pane)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .showWelcome)) { _ in
-            if nsWindow?.isKeyWindow == true || app.normalWindowCount <= 1 { showingWelcome = true }
-        }
-        .background(WindowAccessor { window in
-            nsWindow = window
-            window.tabbingMode = .disallowed
-            register()
-        })
-        .focusedSceneValue(\.windowState, state)
-        .onAppear {
-            if state == nil {
-                let state = WindowState(app: app)
-                var first = app.hostForNextWindow ?? app.local
-                #if DEBUG
-                // SWIFTTY_DEBUG_HOST=<ssh destination>: the first window opens there.
-                if let destination = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_HOST"], app.normalWindowCount == 0 {
-                    first = app.host("ssh:" + destination) ?? HostModel(name: destination, destination: destination, source: .added)
-                }
-                #endif
-                state.newTab(on: first)
-                app.hostForNextWindow = nil
-                self.state = state
-            }
-            register()
-            if !app.settings.onboardingDone, app.normalWindowCount <= 1 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { showingWelcome = true }
-            } else if let unseen = ReleaseNotes.carried.unseen(current: ReleaseNotes.current, seen: app.settings.notesSeenFor) {
-                // The app was updated: say what changed, once. (Then the startup file, if that is due too.)
-                app.settings.notesSeenFor = ReleaseNotes.current
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { whatsNew = unseen.number }
-            } else {
-                if app.settings.onboardingDone { app.settings.notesSeenFor = ReleaseNotes.current }
-                offerStartupFile()
+        // The window that has the keyboard is the one the menu's commands act on: said when
+        // the window's contents first appear, and at every change after.
+        .onChange(of: appearsActive, initial: true) { app.setActive(state, appearsActive) }
+        .sheet(item: $state.sheet, onDismiss: { state.sheetDismissed() }) { sheet in
+            switch sheet {
+            case .welcome:
+                OnboardingView()
+            case .whatsNew(let version):
+                WhatsNewView(notes: .carried, version: version)
+            case .startupFile(let file, let offered):
+                StartupFileSheet(file: file, dismissTitle: offered ? "Not Now" : "Cancel")
+            case .addHost:
+                AddHostSheet()
             }
         }
-        .onChange(of: state?.isEmpty) { if state?.isEmpty == true { nsWindow?.close() } }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
-            if let w = note.object as? NSWindow, w === nsWindow { app.windowClosed(w) }
-        }
-    }
-
-    /// Someone who used Swiftty while it still read zsh's startup files: offer, once, to
-    /// bring that setup over.
-    private func offerStartupFile() {
-        guard app.settings.onboardingDone, !app.settings.startupFileOffered else { return }
-        app.settings.startupFileOffered = true
-        guard StartupFile.missingHere else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            offeringStartupFile = true
-            startupFile = StartupFile()
-        }
-    }
-
-    private func register() {
-        guard let nsWindow, let state else { return }
-        app.register(nsWindow, state: state)
     }
 
     @ViewBuilder private var detail: some View {
-        if let tab = state?.selectedTab {
-            PaneView(pane: tab.pane, isFocused: true)
+        if let tab = state.selectedTab {
+            PaneView(pane: tab.pane, window: state)
                 .id(tab.id)
                 .transition(.opacity)
         } else {
@@ -140,24 +90,25 @@ struct TerminalWindowView: View {
     }
 }
 
-extension FocusedValues {
-    @Entry var windowState: WindowState?
+/// Asks before closing a tab that still has a command running.
+private struct CloseConfirmation: ViewModifier {
+    @Bindable var state: WindowState
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("Close “\(state.closing?.title ?? "")”?", isPresented: $state.isAskingToClose,
+                                   titleVisibility: .visible, presenting: state.closing) { tab in
+            Button("Close Tab", role: .destructive) { state.close(tab) }
+            Button("Cancel", role: .cancel) { state.closing = nil }
+        } message: { _ in
+            Text("A command is still running in it. Closing the tab ends it.")
+        }
+    }
 }
 
 extension View {
     /// Asks before closing a tab that still has a command running.
-    func closeConfirmation(_ state: WindowState?) -> some View {
-        confirmationDialog(
-            "Close “\(state?.closing?.title ?? "")”?",
-            isPresented: Binding(get: { state?.closing != nil }, set: { if !$0 { state?.closing = nil } }),
-            titleVisibility: .visible,
-            presenting: state?.closing
-        ) { tab in
-            Button("Close Tab", role: .destructive) { state?.close(tab) }
-            Button("Cancel", role: .cancel) { state?.closing = nil }
-        } message: { _ in
-            Text("A command is still running in it. Closing the tab ends it.")
-        }
+    func closeConfirmation(_ state: WindowState) -> some View {
+        modifier(CloseConfirmation(state: state))
     }
 }
 
@@ -220,7 +171,7 @@ struct TabChip: View {
                     Image(systemName: "server.rack").font(.system(size: 9)).foregroundStyle(.secondary).help(tab.host.name)
                 }
                 if renaming {
-                    RenameField(initial: tab.customName ?? "", placeholder: tab.title) { name in
+                    RenameField(state: state, initial: tab.customName ?? "", placeholder: tab.title) { name in
                         renaming = false
                         if let name { tab.customName = name }
                     }
@@ -285,49 +236,109 @@ struct TabMenu: View {
     }
 }
 
-/// An inline text field for renaming a tab. Return saves, Escape cancels.
+/// An inline text field for renaming a tab. Return saves, Escape cancels, and so does
+/// anything that takes the keyboard elsewhere (it saves). While it is there the window's
+/// keyboard is its (`WindowState.editingTabName`); when it is done the pane's view whose
+/// turn it is takes the keyboard back.
 struct RenameField: View {
+    let state: WindowState
     let initial: String
     let placeholder: String
+    var alignment: NSTextAlignment = .center
+    /// The new name, or nil when it was cancelled. Told once.
     let done: (String?) -> Void
-    @State private var text = ""
-    @State private var finished = false
-    @FocusState private var focused: Bool
 
     var body: some View {
-        TextField(placeholder, text: $text)
-            .textFieldStyle(.plain)
-            .font(.system(size: 12, weight: .semibold))
-            .multilineTextAlignment(.center)
-            .focused($focused)
-            .onAppear { text = initial; focused = true }
-            .onSubmit { finish(text) }
-            .onExitCommand { finish(nil) }
-            .onChange(of: focused) { if !focused { finish(text) } }
+        NameField(initial: initial, placeholder: placeholder, alignment: alignment) { name in
+            state.editingTabName = false
+            done(name)
+        }
+        .onAppear { state.editingTabName = true }
+        // (Also when the field goes without being finished: its tab was closed.)
+        .onDisappear { state.editingTabName = false }
+    }
+}
+
+/// The field itself: an AppKit one, which takes the keyboard when it comes into the window,
+/// the way the pane's views do (see `NSView.takeKeyboard`).
+private struct NameField: NSViewRepresentable {
+    let initial: String
+    let placeholder: String
+    let alignment: NSTextAlignment
+    let finish: (String?) -> Void
+
+    final class Field: NSTextField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            takeKeyboard()
+        }
     }
 
-    /// Return also takes focus away: report once.
-    private func finish(_ name: String?) {
-        guard !finished else { return }
-        finished = true
-        done(name)
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var finish: (String?) -> Void
+        /// Return also ends the editing, and so does the field going away: told once.
+        private var finished = false
+
+        init(finish: @escaping (String?) -> Void) { self.finish = finish }
+
+        private func end(_ name: String?) {
+            guard !finished else { return }
+            finished = true
+            finish(name)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            switch command {
+            case #selector(NSResponder.insertNewline(_:)): end(control.stringValue)
+            case #selector(NSResponder.cancelOperation(_:)): end(nil)
+            default: return false
+            }
+            return true
+        }
+
+        /// The keyboard went elsewhere (a click into the pane, another tab).
+        func controlTextDidEndEditing(_ notification: Notification) {
+            end((notification.object as? NSTextField)?.stringValue)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
+
+    func makeNSView(context: Context) -> Field {
+        let view = Field(string: initial)
+        view.placeholderString = placeholder
+        view.alignment = alignment
+        view.isBordered = false
+        view.drawsBackground = false
+        view.focusRingType = .none
+        view.font = .systemFont(ofSize: 12, weight: .semibold)
+        view.lineBreakMode = .byTruncatingTail
+        view.cell?.isScrollable = true
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateNSView(_ view: Field, context: Context) {
+        context.coordinator.finish = finish
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView view: Field, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width: width, height: view.intrinsicContentSize.height)
     }
 }
 
 /// The window's tabs, grouped by the host they run on.
 struct TabsSidebar: View {
-    let state: WindowState
-    @Binding var addingHost: Bool
+    @Bindable var state: WindowState
 
     var body: some View {
-        List(selection: Binding<TabModel.ID?>(
-            get: { state.selectedTab?.id },
-            set: { id in if let tab = state.tabs.first(where: { $0.id == id }) { state.selectedTab = tab } })
-        ) {
+        List(selection: $state.sidebarSelection) {
             ForEach(state.sections, id: \.host.id) { section in
                 Section {
                     ForEach(section.tabs) { tab in
-                        TabRow(state: state, tab: tab).tag(tab.id)
+                        TabRow(state: state, tab: tab).tag(tab)
                     }
                 } header: {
                     HostHeader(state: state, host: section.host)
@@ -336,7 +347,7 @@ struct TabsSidebar: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            HostsMenu(state: state, addingHost: $addingHost)
+            HostsMenu(state: state)
                 .padding(.horizontal, 10)
                 .padding(.bottom, 10)
         }
@@ -377,7 +388,6 @@ struct HostHeader: View {
 /// Open tabs and windows on other hosts, and manage the host list.
 struct HostsMenu: View {
     let state: WindowState
-    @Binding var addingHost: Bool
     @Environment(AppModel.self) private var app
     @Environment(\.openWindow) private var openWindow
 
@@ -398,13 +408,12 @@ struct HostsMenu: View {
             Menu("New Window On") {
                 ForEach(app.hosts) { host in
                     Button(host.title, systemImage: host.symbol) {
-                        app.hostForNextWindow = host
-                        openWindow(id: "main")
+                        openWindow(id: WindowID.main, value: WindowRequest(host: host.id))
                     }
                 }
             }
             Divider()
-            Button("Add Host…", systemImage: "plus") { addingHost = true }
+            Button("Add Host…", systemImage: "plus") { state.present(.addHost) }
             ForEach(app.hosts.filter { $0.source == .added }) { host in
                 Button("Remove \(host.name)", systemImage: "trash", role: .destructive) { app.removeHost(host) }
             }
@@ -464,11 +473,10 @@ struct TabRow: View {
             .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 if renaming {
-                    RenameField(initial: tab.customName ?? "", placeholder: title) { name in
+                    RenameField(state: state, initial: tab.customName ?? "", placeholder: title, alignment: .left) { name in
                         renaming = false
                         if let name { tab.customName = name }
                     }
-                    .multilineTextAlignment(.leading)
                 } else {
                     Text(title).lineLimit(1)
                 }
@@ -491,27 +499,6 @@ struct TabRow: View {
         }
         .onHover { h in withAnimation(.snappy(duration: 0.12)) { hovering = h } }
         .contextMenu { TabMenu(state: state, tab: tab, renaming: $renaming) }
-    }
-}
-
-/// Hands the hosting NSWindow to SwiftUI code.
-struct WindowAccessor: NSViewRepresentable {
-    let onWindow: (NSWindow) -> Void
-
-    func makeNSView(context: Context) -> NSView {
-        let v = AccessorView()
-        v.onWindow = onWindow
-        return v
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {}
-
-    final class AccessorView: NSView {
-        var onWindow: ((NSWindow) -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if let window { onWindow?(window) }
-        }
     }
 }
 
@@ -564,8 +551,4 @@ struct AddHostSheet: View {
             self.error = (error as? AppModel.HostError)?.message ?? String(describing: error)
         }
     }
-}
-
-extension Notification.Name {
-    static let showWelcome = Notification.Name("SwifttyShowWelcome")
 }

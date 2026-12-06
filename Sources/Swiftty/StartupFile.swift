@@ -194,22 +194,7 @@ struct StartupFileView: View {
                 .disabled(file.phase != .ready || (file.text.isEmpty && !file.exists))
             }
         }
-        .task {
-            await file.load()
-            #if DEBUG
-            // SWIFTTY_DEBUG_SETUP=bring|save: press Bring Over after a moment; "save" then saves too.
-            if let mode = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SETUP"] {
-                try? await Task.sleep(for: .seconds(1))
-                await file.bringOver()
-                FileHandle.standardError.write(Data("SETUP shell=\(file.shell ?? "-") exists=\(file.exists) lines=\(file.text.split(separator: "\n").count) problem=\(file.problem ?? "-")\n".utf8))
-                guard mode == "save" else { return }
-                try? await Task.sleep(for: .seconds(4))
-                let saved = await file.save()
-                FileHandle.standardError.write(Data("SETUP saved=\(saved) problem=\(file.problem ?? "-")\n".utf8))
-                if saved { done() }
-            }
-            #endif
-        }
+        .task { await file.load() }
     }
 }
 
@@ -228,9 +213,4 @@ struct StartupFileSheet: View {
         .padding(24)
         .frame(width: 580)
     }
-}
-
-extension Notification.Name {
-    /// Shell › Startup File…: the key window shows the startup file of its selected tab's machine.
-    static let showStartupFile = Notification.Name("SwifttyShowStartupFile")
 }

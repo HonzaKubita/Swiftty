@@ -123,7 +123,8 @@ struct CompletionRequest: Sendable {
 struct ArgumentSource: Sendable {
     enum Storage: Sendable {
         case files(directoriesOnly: Bool)
-        case custom(@Sendable (CompletionRequest) async -> [Completion])
+        /// Asked on the main actor, where plugins run.
+        case custom(@MainActor (CompletionRequest) async -> [Completion])
     }
     var storage: Storage
 
@@ -144,7 +145,7 @@ struct ArgumentSource: Sendable {
     }
 
     /// Full control over the rows.
-    static func custom(_ make: @escaping @Sendable (CompletionRequest) async -> [Completion]) -> ArgumentSource {
+    static func custom(_ make: @escaping @MainActor (CompletionRequest) async -> [Completion]) -> ArgumentSource {
         ArgumentSource(storage: .custom(make))
     }
 }
@@ -181,8 +182,11 @@ struct ArgumentHint: Sendable, Hashable {
 
     /// A symbol for what an argument is called.
     static func icon(forName name: String) -> String {
-        let name = name.lowercased()
-        let table: [(words: [String], symbol: String)] = [
+        // Whole words only: "to" is a file, "repository" and "token" are not. A word with
+        // an s at its end also counts without it ("files", "packages").
+        let words = Set(name.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .flatMap { $0.hasSuffix("s") ? [String($0), String($0.dropLast())] : [String($0)] })
+        let table: [(words: Set<String>, symbol: String)] = [
             (["url", "link", "address"], "link"),
             (["folder", "directory", "dir", "path", "context"], "folder"),
             (["file", "makefile", "dockerfile", "from", "to", "input", "output"], "doc"),
@@ -197,10 +201,10 @@ struct ArgumentHint: Sendable, Hashable {
             (["command", "script", "target", "argument"], "terminal"),
             (["count", "jobs", "lines", "number", "port"], "number"),
             (["name", "tag", "user"], "tag"),
-            (["="], "equal.circle"),
         ]
-        for (words, symbol) in table where words.contains(where: { name.contains($0) }) { return symbol }
-        return "character.cursor.ibeam"
+        for (known, symbol) in table where !known.isDisjoint(with: words) { return symbol }
+        // An assignment that names nothing above ("key=value").
+        return name.contains("=") ? "equal.circle" : "character.cursor.ibeam"
     }
 }
 

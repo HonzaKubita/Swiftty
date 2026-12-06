@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import JavaScriptCore
+import os
 
 // Plugins are JavaScript files. A file calls `swiftty.plugin({...})` once with what it is
 // (id, name, …), the commands it completes, and an `activate()` function. From there it
@@ -167,14 +168,32 @@ final class PluginScript: Identifiable {
     /// The object each open tab is to this plugin: the same one every time, so a plugin
     /// can keep what it learned about a tab on it.
     private var tabObjects: [UUID: JSValue] = [:]
-    /// Handlers that are still running for a tab and event, and whether it happened again meanwhile.
-    private var running: [String: PluginEvent?] = [:]
+    /// The tabs and events whose handlers are still running.
+    private var running: [Occasion: Run] = [:]
+
+    /// An event in a tab, by name: the same one again while its handlers run doesn't start them twice.
+    private struct Occasion: Hashable {
+        var tab: UUID
+        var event: String
+    }
+
+    /// How far a tab's handlers for an event are.
+    private enum Run {
+        /// They run, and it hasn't happened again since they started.
+        case once
+        /// They run, and it happened again meanwhile: they run once more when they are done, for this latest one.
+        case again(PluginEvent)
+    }
 
     private final class Thrown { var last: String? }
     private final class Me { weak var script: PluginScript? }
 
     /// One heap and one garbage collector for every plugin.
     private static let machine = JSVirtualMachine()
+    /// How long a promise may take before whoever waits for it goes on without it.
+    private static let patience = Duration.seconds(30)
+    /// What plugins print (console.log) and what goes wrong in them, in Console.
+    nonisolated static let log = Logger.swiftty("plugins")
 
     private static let prelude = #"""
     var swiftty = {
@@ -228,8 +247,9 @@ final class PluginScript: Identifiable {
             context.setObject(unsafeBitCast(block, to: AnyObject.self), forKeyedSubscript: name as NSString)
         }
         native("__swiftty_register", { definitions.append($0) } as @convention(block) (JSValue) -> Void)
+        // A plugin's own words, for whoever writes it to read: nothing is kept from the log.
         native("__swiftty_log", { text in
-            FileHandle.standardError.write(Data("[\(label)] \(text)\n".utf8))
+            Self.log.notice("[\(label, privacy: .public)] \(text, privacy: .public)")
         } as @convention(block) (String) -> Void)
         native("__swiftty_on", { name, handler in me.script?.subscribe(name, handler) ?? -1 } as @convention(block) (String, JSValue) -> Int)
         native("__swiftty_off", { id in me.script?.unsubscribe(id) } as @convention(block) (Int) -> Void)
@@ -313,9 +333,7 @@ final class PluginScript: Identifiable {
         defer { thrown.last = nil }
         if let said = thrown.last {
             problem = said
-            #if DEBUG
-            FileHandle.standardError.write(Data("[\(file.lastPathComponent)] \(said)\n".utf8))
-            #endif
+            Self.log.error("[\(self.file.lastPathComponent, privacy: .public)] \(said, privacy: .public)")
         }
         return thrown.last
     }
@@ -383,34 +401,19 @@ final class PluginScript: Identifiable {
         guard Self.isFunction(values) else {
             throw LoadError(description: "an argument source must be \"files\", \"directories\", a list or a function at \(path)")
         }
-        let call = SourceCall(script: self, function: values, kind: kind)
-        return .custom { request in await call.run(request) }
+        return .custom { [weak self] request in await self?.values(from: values, kind: kind, for: request) ?? [] }
     }
 
-    /// A plugin's function that lists an argument's values, callable from the completion engine.
-    private final class SourceCall: @unchecked Sendable {
-        weak var script: PluginScript?
-        let function: JSValue   // touched on the main actor only
-        let kind: Completion.Kind
-
-        init(script: PluginScript, function: JSValue, kind: Completion.Kind) {
-            self.script = script
-            self.function = function
-            self.kind = kind
-        }
-
-        @MainActor
-        func run(_ request: CompletionRequest) async -> [Completion] {
-            guard let script else { return [] }
-            // A snapshot of a tab that is gone (or never was one) still completes, with nothing to ask.
-            let tab = PluginTab.find(request.shell.tab) ?? PluginTab(snapshot: request.shell)
-            let asked = JSValue(newObjectIn: script.context)!
-            asked.setObject(request.words, forKeyedSubscript: "words" as NSString)
-            asked.setObject(request.current, forKeyedSubscript: "current" as NSString)
-            asked.setObject(script.object(for: tab), forKeyedSubscript: "tab" as NSString)
-            guard let listed = await script.settle(function.call(withArguments: [asked])) else { return [] }
-            return PluginScript.completions(listed, kind: kind)
-        }
+    /// What a plugin's function lists as an argument's values.
+    private func values(from function: JSValue, kind: Completion.Kind, for request: CompletionRequest) async -> [Completion] {
+        // A snapshot of a tab that is gone (or never was one) still completes, with nothing to ask.
+        let tab = PluginTab.find(request.shell.tab) ?? PluginTab(snapshot: request.shell)
+        let asked = JSValue(newObjectIn: context)!
+        asked.setObject(request.words, forKeyedSubscript: "words" as NSString)
+        asked.setObject(request.current, forKeyedSubscript: "current" as NSString)
+        asked.setObject(object(for: tab), forKeyedSubscript: "tab" as NSString)
+        guard let listed = await settle(function.call(withArguments: [asked])) else { return [] }
+        return Self.completions(listed, kind: kind)
     }
 
     private static let kinds: [String: Completion.Kind] = [
@@ -444,52 +447,73 @@ final class PluginScript: Identifiable {
 
     // MARK: Waiting for JavaScript
 
-    /// A value that isn't Sendable, carried to code that runs on the same (main) actor.
-    private struct Carried<Value>: @unchecked Sendable { var value: Value }
-
     /// A promise that resolves with what `work` returns.
     private func promise(_ work: @escaping @MainActor () async -> Any?) -> JSValue {
         JSValue(newPromiseIn: context) { resolve, _ in
-            let resolve = Carried(value: resolve)
             Task { @MainActor in
                 let value = await work()
-                resolve.value?.call(withArguments: [value ?? NSNull()])
+                resolve?.call(withArguments: [value ?? NSNull()])
             }
         }
     }
 
+    /// One wait for a promise. It ends once, with whatever comes first: the promise
+    /// settles, it takes too long, or the task that waits is cancelled.
+    @MainActor
+    private final class Wait {
+        var continuation: CheckedContinuation<Void, Never>?
+        var timeout: Task<Void, Never>?
+        private(set) var result: JSValue?
+
+        var isOver: Bool { continuation == nil }
+
+        func end(_ result: JSValue?) {
+            guard let continuation else { return }
+            self.continuation = nil
+            timeout?.cancel()
+            timeout = nil
+            self.result = result
+            continuation.resume()
+        }
+    }
+
     /// What a call returned, waiting for it when it is a promise. Nil when it threw,
-    /// was rejected, returned nothing, or took too long.
+    /// was rejected, returned nothing, took too long, or the task that waits was cancelled.
     @discardableResult
     private func settle(_ value: JSValue?) async -> JSValue? {
         if takeProblem() != nil { return nil }
         guard let value, !value.isUndefined, !value.isNull else { return nil }
         guard value.isObject, Self.isFunction(value.forProperty("then")) else { return value }
 
-        final class Once { var done = false }
-        let once = Once()
-        let settled: Carried<JSValue?> = await withCheckedContinuation { waiting in
-            func finish(_ result: JSValue?) {
-                guard !once.done else { return }
-                once.done = true
-                waiting.resume(returning: Carried(value: result))
+        let wait = Wait()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                wait.continuation = continuation
+                let fulfilled: @convention(block) (JSValue) -> Void = { wait.end($0) }
+                let rejected: @convention(block) (JSValue) -> Void = { [weak self] reason in
+                    // Nobody waits any more (it took too long, or was cancelled): why it failed
+                    // in the end is not the next call's problem.
+                    guard !wait.isOver else { return }
+                    self?.thrown.last = Self.describe(reason)
+                    wait.end(nil)
+                }
+                value.invokeMethod("then", withArguments: [unsafeBitCast(fulfilled, to: AnyObject.self),
+                                                           unsafeBitCast(rejected, to: AnyObject.self)])
+                // Something with a `then` of its own may have answered on the spot.
+                guard !wait.isOver else { return }
+                // A promise nothing ever settles must not keep the next event waiting for good.
+                wait.timeout = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: Self.patience) } catch { return }   // cancelled: it settled in time
+                    guard !wait.isOver else { return }
+                    self?.thrown.last = "a promise was never settled"
+                    wait.end(nil)
+                }
             }
-            let fulfilled: @convention(block) (JSValue) -> Void = { finish($0) }
-            let rejected: @convention(block) (JSValue) -> Void = { [weak self] reason in
-                self?.thrown.last = Self.describe(reason)
-                finish(nil)
-            }
-            value.invokeMethod("then", withArguments: [unsafeBitCast(fulfilled, to: AnyObject.self),
-                                                       unsafeBitCast(rejected, to: AnyObject.self)])
-            // A promise nothing ever settles must not keep the next event waiting for good.
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(30))
-                if !once.done { self?.thrown.last = "a promise was never settled" }
-                finish(nil)
-            }
+        } onCancel: {
+            Task { @MainActor in wait.end(nil) }
         }
         takeProblem()
-        guard let result = settled.value, !result.isUndefined, !result.isNull else { return nil }
+        guard let result = wait.result, !result.isUndefined, !result.isNull else { return nil }
         return result
     }
 
@@ -627,26 +651,31 @@ final class PluginScript: Identifiable {
 
     /// Tell the plugin's handlers of something that happened in a tab, and wait for them.
     /// While a tab's handlers for an event still run, the same event doesn't start them a
-    /// second time: they run once more when they are done, for the latest one.
+    /// second time: they run once more when they are done, for the latest one. Cancelling
+    /// the task that waits ends the waiting.
     func dispatch(_ event: PluginEvent, to tab: PluginTab) async {
         guard listens(to: event) || isClosing(event, tab) else { return }
-        let key = tab.id.uuidString + event.name
-        if running[key] != nil {
-            running[key] = .some(event)
+        let occasion = Occasion(tab: tab.id, event: event.name)
+        guard running[occasion] == nil else {
+            running[occasion] = .again(event)
             return
         }
-        running[key] = .some(nil)
+        running[occasion] = .once
         var next: PluginEvent? = event
-        while let event = next, isActive {
+        while let event = next, isActive, !Task.isCancelled {
             let object = object(for: tab)
             let details = event.details
             let started = (handlers[event.name] ?? []).map { $0.function.call(withArguments: [object, details]) }
             for value in started { await settle(value) }
             takeProblem()
-            next = running[key] ?? nil
-            running[key] = .some(nil)
+            if case .again(let latest) = running[occasion] {
+                next = latest
+                running[occasion] = .once
+            } else {
+                next = nil
+            }
         }
-        running[key] = nil
+        running[occasion] = nil
         if case .tabClosed = event { tabObjects[tab.id] = nil }
     }
 
@@ -661,12 +690,11 @@ final class PluginScript: Identifiable {
         guard isActive, Self.isFunction(handler) else { return 0 }
         nextID += 1
         let id = nextID
-        let handler = Carried(value: handler)
         timers[id] = Task { @MainActor [weak self] in
             repeat {
                 try? await Task.sleep(for: .milliseconds(Int(max(milliseconds, 0))))
                 guard !Task.isCancelled, let self, self.isActive else { return }
-                await self.settle(handler.value.call(withArguments: []))
+                await self.settle(handler.call(withArguments: []))
             } while repeats
             self?.timers[id] = nil
         }

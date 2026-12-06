@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import Observation
 import SwiftUI
 
 /// A system-wide hotkey, via Carbon's RegisterEventHotKey (no Accessibility permission needed).
@@ -7,24 +8,37 @@ import SwiftUI
 final class GlobalHotkey {
     private var hotKeyRef: EventHotKeyRef?
     private var handlerRef: EventHandlerRef?
+    /// False when the system refused the handler: no combination can work then.
+    private var handlerInstalled = false
     private let action: () -> Void
 
     init(action: @escaping () -> Void) {
         self.action = action
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let me = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
+        // The handler is given this object without a retain: deinit removes the handler, so
+        // it is never called for an object that is gone.
+        let status = InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
             guard let userData else { return noErr }
             let hotkey = Unmanaged<GlobalHotkey>.fromOpaque(userData).takeUnretainedValue()
-            DispatchQueue.main.async { MainActor.assumeIsolated { hotkey.action() } }
+            Task { @MainActor in hotkey.action() }
             return noErr
-        }, 1, &spec, me, &handlerRef)
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handlerRef)
+        handlerInstalled = status == noErr
     }
 
-    func register(_ hotkey: Hotkey) {
+    isolated deinit {
         unregister()
+        if let handlerRef { RemoveEventHandler(handlerRef) }
+    }
+
+    /// Claim a combination. False when the system refuses it (it is taken, or reserved).
+    func register(_ hotkey: Hotkey) -> Bool {
+        unregister()
+        guard handlerInstalled else { return false }
         let id = EventHotKeyID(signature: OSType(0x5357_5459), id: 1) // 'SWTY'
-        RegisterEventHotKey(hotkey.keyCode, hotkey.carbonModifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
+        let status = RegisterEventHotKey(hotkey.keyCode, hotkey.carbonModifiers, id, GetApplicationEventTarget(), 0, &hotKeyRef)
+        if status != noErr { hotKeyRef = nil }
+        return status == noErr
     }
 
     func unregister() {
@@ -42,33 +56,60 @@ final class QuickPanel: NSPanel {
 /// The global-hotkey terminal: its own tabs, full screen on the display under the mouse.
 /// Hiding it keeps the tabs; they live until Swiftty quits.
 @MainActor
-final class QuickTerminalController {
-    private let app: AppModel
-    private var panel: QuickPanel?
-    private var hotkey: GlobalHotkey?
-    private(set) var state: WindowState?
-    private var previousApp: NSRunningApplication?
-    private var hideGeneration = 0
+@Observable
+final class QuickTerminalController: NSObject, NSWindowDelegate {
+    /// Its tabs.
+    let state: WindowState
+    /// The system refused the hotkey (another app may hold the combination): Settings says so.
+    private(set) var hotkeyRefused = false
+
+    @ObservationIgnored private unowned let app: AppModel
+    @ObservationIgnored private var panel: QuickPanel?
+    @ObservationIgnored private var hotkey: GlobalHotkey?
+    @ObservationIgnored private var hotkeySuspended = false
+    @ObservationIgnored private var followingSettings: Task<Void, Never>?
+    @ObservationIgnored private var previousApp: NSRunningApplication?
+    @ObservationIgnored private var hideGeneration = 0
 
     init(app: AppModel) {
         self.app = app
+        state = WindowState(app: app, isQuickTerminal: true)
+        super.init()
         hotkey = GlobalHotkey { [weak self] in self?.toggle() }
-        app.settings.onHotkeyChange = { [weak self] in self?.applySettings() }
-        applySettings()
-    }
-
-    func applySettings() {
-        if app.settings.quickTerminalEnabled {
-            hotkey?.register(app.settings.hotkey)
-        } else {
-            hotkey?.unregister()
-            hide()
+        // Whether it is on, and which combination shows it: as the settings are now, and
+        // again whenever one of them changes.
+        let settings = app.settings
+        followingSettings = Task { [weak self] in
+            for await _ in Observations({ (settings.quickTerminalEnabled, settings.hotkey) }) {
+                self?.applySettings()
+            }
         }
     }
 
-    /// Pause the hotkey while the settings window records a new one.
+    isolated deinit {
+        followingSettings?.cancel()
+    }
+
+    private func applySettings() {
+        guard app.settings.quickTerminalEnabled else {
+            hotkey?.unregister()
+            hotkeyRefused = false
+            hide()
+            return
+        }
+        guard !hotkeySuspended else { return }
+        hotkeyRefused = hotkey?.register(app.settings.hotkey) != true
+    }
+
+    /// Let go of the hotkey while Settings records a new one, so its keys reach the recorder.
     func suspendHotkey(_ suspended: Bool) {
-        if suspended { hotkey?.unregister() } else { applySettings() }
+        hotkeySuspended = suspended
+        if suspended {
+            hotkey?.unregister()
+            hotkeyRefused = false
+        } else {
+            applySettings()
+        }
     }
 
     var isVisible: Bool { panel?.isVisible == true }
@@ -94,6 +135,11 @@ final class QuickTerminalController {
         frame.size.height = screen.visibleFrame.maxY - frame.minY
         panel.setFrame(frame, display: true)
         panel.alphaValue = 0
+        // The first time, and after its last tab was closed: start a shell.
+        if state.tabs.isEmpty { state.newTab(on: app.local) }
+        // The panel is a non-activating one so that it can come up over whatever is on
+        // screen, another app's full-screen Space included. Swiftty is still made the active
+        // app: only the active app has the menu bar, and with it ⌘T, ⌘W and the rest.
         NSApp.activate()
         panel.makeKeyAndOrderFront(nil)
         NSAnimationContext.runAnimationGroup { ctx in
@@ -101,9 +147,6 @@ final class QuickTerminalController {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1
         }
-        // The first time, and after its last tab was closed: start a shell.
-        if let state, state.tabs.isEmpty { state.newTab(on: app.local) }
-        DispatchQueue.main.async { [weak self] in self?.state?.selectedTab?.pane.focus() }
     }
 
     func hide() {
@@ -126,24 +169,33 @@ final class QuickTerminalController {
 
     private func makePanel() -> QuickPanel {
         let panel = QuickPanel(contentRect: NSScreen.main?.frame ?? .zero,
-                               styleMask: [.borderless, .nonactivatingPanel, .fullSizeContentView],
+                               styleMask: [.borderless, .nonactivatingPanel],
                                backing: .buffered, defer: false)
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+        // Over the menu bar's level, so over every normal window and the Dock.
+        panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.isReleasedWhenClosed = false
         panel.hidesOnDeactivate = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
-        let state = WindowState(app: app)
-        self.state = state
-        app.quickState = state
-        let host = NSHostingView(rootView: QuickTerminalView(state: state, close: { [weak self] in self?.hide() })
+        panel.delegate = self
+        panel.contentView = NSHostingView(rootView: QuickTerminalView(state: state, close: { [weak self] in self?.hide() })
             .environment(app))
-        panel.contentView = host
         return panel
     }
 
+    // MARK: NSWindowDelegate
+
+    /// The panel has the keyboard: the menu's commands act on its tabs. (Typing goes to
+    /// whatever had the keys in it last: the panel keeps its first responder while hidden.)
+    func windowDidBecomeKey(_ notification: Notification) {
+        app.setActive(state, true)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        app.setActive(state, false)
+    }
 }
 
 /// The quick terminal's content: tabs on top, the terminal below, edge to edge.
@@ -173,7 +225,7 @@ struct QuickTerminalView: View {
             .padding(.bottom, 6)
             Group {
                 if let tab = state.selectedTab {
-                    PaneView(pane: tab.pane, isFocused: true).id(tab.id)
+                    PaneView(pane: tab.pane, window: state).id(tab.id)
                 } else {
                     Color.clear
                 }

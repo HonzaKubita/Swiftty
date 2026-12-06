@@ -10,8 +10,7 @@ struct Instance {
     var uvOrigin: SIMD2<Float>
     var uvSize: SIMD2<Float>
     var color: SIMD4<Float>
-    var kind: UInt32          // 0 solid, 1 mono glyph, 2 color glyph, 3 rounded outline (width in uvSize.x)
-    var radius: Float
+    var kind: UInt32          // 0 solid, 1 mono glyph, 2 color glyph
 }
 
 /// Draws a TerminalFrame with Metal: backgrounds, cursor, glyphs, decorations.
@@ -57,10 +56,6 @@ final class TerminalRenderer {
             NSLog("Swiftty: Metal pipeline failed: \(error)")
             return nil
         }
-        atlas = GlyphAtlas(device: device, font: font, scale: scale)
-    }
-
-    func setFont(_ font: NSFont, scale: CGFloat) {
         atlas = GlyphAtlas(device: device, font: font, scale: scale)
     }
 
@@ -114,8 +109,8 @@ final class TerminalRenderer {
 
         let windowStart = rowWindow?.lowerBound ?? 0
         let shift = scrollFraction * ch + Float(windowStart) * ch
-        func solid(_ x: Float, _ y: Float, _ w: Float, _ h: Float, _ c: SIMD4<Float>, radius: Float = 0) -> Instance {
-            Instance(origin: SIMD2(x, y), size: SIMD2(w, h), uvOrigin: .zero, uvSize: .zero, color: c, kind: 0, radius: radius)
+        func solid(_ x: Float, _ y: Float, _ w: Float, _ h: Float, _ c: SIMD4<Float>) -> Instance {
+            Instance(origin: SIMD2(x, y), size: SIMD2(w, h), uvOrigin: .zero, uvSize: .zero, color: c, kind: 0)
         }
 
         let defaultBg = frame.background
@@ -164,7 +159,7 @@ final class TerminalRenderer {
                             uvOrigin: SIMD2(Float(e.rect.minX), Float(e.rect.minY)) / tex,
                             uvSize: SIMD2(Float(e.rect.width), Float(e.rect.height)) / tex,
                             color: e.isColor ? SIMD4(1, 1, 1, alpha) : color(fgc, alpha: alpha),
-                            kind: e.isColor ? 2 : 1, radius: 0))
+                            kind: e.isColor ? 2 : 1))
                     }
                 }
                 if cell.underline != 0 {
@@ -210,8 +205,8 @@ final class TerminalRenderer {
     static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
-    struct Instance { float2 origin; float2 size; float2 uvOrigin; float2 uvSize; float4 color; uint kind; float radius; };
-    struct VOut { float4 position [[position]]; float2 uv; float4 color; uint kind [[flat]]; float2 local; float2 size; float radius; float strokeWidth; };
+    struct Instance { float2 origin; float2 size; float2 uvOrigin; float2 uvSize; float4 color; uint kind; };
+    struct VOut { float4 position [[position]]; float2 uv; float4 color; uint kind [[flat]]; };
     vertex VOut vmain(uint vid [[vertex_id]], uint iid [[instance_id]],
                       const device Instance* inst [[buffer(0)]], constant float2& viewport [[buffer(1)]]) {
         Instance i = inst[iid];
@@ -220,23 +215,12 @@ final class TerminalRenderer {
         VOut o;
         o.position = float4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0.0, 1.0);
         o.uv = i.uvOrigin + corner * i.uvSize;
-        o.color = i.color; o.kind = i.kind; o.local = corner * i.size; o.size = i.size; o.radius = i.radius; o.strokeWidth = i.uvSize.x;
+        o.color = i.color; o.kind = i.kind;
         return o;
     }
     fragment float4 fmain(VOut in [[stage_in]], texture2d<float> atlas [[texture(0)]]) {
         constexpr sampler s(filter::nearest);
-        if (in.kind == 0 || in.kind == 3) {
-            float a = in.color.a;
-            if (in.radius > 0.0) {
-                float2 h = in.size * 0.5;
-                float2 q = abs(in.local - h) - (h - in.radius);
-                float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - in.radius;
-                float cover = clamp(0.5 - d, 0.0, 1.0);
-                if (in.kind == 3) cover -= clamp(0.5 - (d + in.strokeWidth), 0.0, 1.0);
-                a *= cover;
-            }
-            return float4(in.color.rgb * a, a);
-        }
+        if (in.kind == 0) return float4(in.color.rgb * in.color.a, in.color.a);
         float4 t = atlas.sample(s, in.uv);
         if (in.kind == 1) { float a = t.a * in.color.a; return float4(in.color.rgb * a, a); }
         return t * in.color.a;

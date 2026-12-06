@@ -390,14 +390,20 @@ private func complete(_ text: String, on tab: PluginTab? = nil) async throws -> 
     }
 
     @Test func timersStopWithThePlugin() async throws {
+        // (It ticks in its own tab only: other tests' tabs are open at the same time, and
+        // what they show is theirs to say.)
         let plugin = try PluginScript(source: #"""
         swiftty.plugin({ id: "ticker", activate() {
           let ticks = 0;
-          setInterval(() => { ticks += 1; for (const tab of swiftty.tabs) tab.setPills([{ text: "tick " + ticks }]); }, 50);
+          setInterval(() => {
+            ticks += 1;
+            for (const tab of swiftty.tabs) if (tab.home === "/home/ticker") tab.setPills([{ text: "tick " + ticks }]);
+          }, 50);
         } });
         """#)
         plugin.activate()
         let tab = testTab()
+        tab.snapshot.home = "/home/ticker"
         try await Task.sleep(for: .milliseconds(400))
         let seen = tab.pills(of: "ticker").first?.text
         #expect(seen != nil && seen != "tick 1")
@@ -426,7 +432,9 @@ private func complete(_ text: String, on tab: PluginTab? = nil) async throws -> 
 
         // The plugins the app carries are put into the folder once: a changed one stays as
         // it is, and a removed one stays removed.
-        let defaults = try #require(UserDefaults(suiteName: "swiftty-test-\(UUID().uuidString)"))
+        let suite = "swiftty-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         try write("swiftty.plugin({ id: 'core' })", "core.js", in: carried)
         try write("swiftty.plugin({ id: 'one', name: 'carried' })", "a.js", in: carried)
         PluginRegistry.seed(from: carried, into: dir, defaults: defaults)

@@ -11,13 +11,17 @@ struct BackendTests {
         var messages: [BackendMessage] = []
         var output = Data()
         var closed = false
+        /// What came with `closed`.
+        var said: String?
         private var waiters: [(check: () -> Bool, done: CheckedContinuation<Void, Never>)] = []
 
         func heard(_ event: BackendConnection.Event) {
             switch event {
             case .message(let message): messages.append(message)
             case .output(let data): output.append(data)
-            case .closed: closed = true
+            case .closed(let said):
+                closed = true
+                self.said = said
             }
             let ready = waiters.filter { $0.check() }
             waiters.removeAll { $0.check() }
@@ -74,19 +78,20 @@ struct BackendTests {
         let moved = await backend.ask(BackendRequest(op: "run", text: "cd bin"))
         #expect(moved?.result == "note" && moved?.note?.kind == "folder")
         listener.messages.removeAll()
-        let viaShell = await backend.ask(BackendRequest(op: "run", text: "cd .. && export SWIFTTY_T=7; exit 3", cols: 80, rows: 24))
+        let viaShell = await backend.ask(BackendRequest(op: "run", text: "cd .. && export KEPT_T=7; exit 3", cols: 80, rows: 24))
         #expect(viaShell?.viaShell == true)
         await listener.wait { listener.messages.contains { $0.ev == "exit" } }
         #expect(listener.messages.last?.code == 3)
         let entries = try #require(await backend.ask(BackendRequest(op: "list", dir: "/usr", prefix: "bi", limit: 10))?.entries)
         #expect(entries.map(\.n) == ["bin"] && entries[0].d)
-        #expect(await backend.ask(sh("printf %s \"$PWD $SWIFTTY_T\""))?.out == "/usr/bin ")
+        // A line that ends in `exit` hands its folder and variables back like any other.
+        #expect(await backend.ask(sh("printf %s \"$PWD $KEPT_T\""))?.out == "/usr 7")
 
         // What plugins ask: a program's output and how it ended, a file's text.
         let asked = await backend.ask(BackendRequest(op: "capture", argv: ["ls", "-d", "bin", "nothing-here"], dir: "/usr"))
         #expect(asked?.out == "bin\n" && asked?.code != 0)
         #expect(await backend.ask(BackendRequest(op: "capture", argv: ["nosuchprogram"]))?.code == 127)
-        #expect(await backend.ask(BackendRequest(op: "capture", argv: ["pwd"], dir: ".."))?.out == "/usr\n")
+        #expect(await backend.ask(BackendRequest(op: "capture", argv: ["pwd"], dir: ".."))?.out == "/\n")
         #expect(await backend.ask(BackendRequest(op: "read", path: "/etc/shells"))?.out?.contains("/bin/sh") == true)
         #expect(await backend.ask(BackendRequest(op: "read", path: "nothing-here")).map { $0.out == nil } == true)
 
@@ -270,6 +275,135 @@ struct BackendTests {
         // The backend goes with its last tab.
         two.close()
         await heardTwo.wait { heardTwo.closed }
+    }
+
+    // MARK: A backend that misbehaves
+
+    /// A stand-in for the backend: a shell that writes what a test wants the app to read.
+    private func standIn(_ steps: [String], patience: BackendLink.Patience = .init()) throws -> (BackendConnection, Listener) {
+        let listener = Listener()
+        let link = try BackendLink(executable: "/bin/sh", arguments: ["-c", steps.joined(separator: "; ")], patience: patience)
+        return (BackendConnection(on: link) { listener.heard($0) }, listener)
+    }
+
+    /// For a stand-in that has to be ended: not the seconds a real backend is given.
+    private let little = BackendLink.Patience(beforeTerminating: .milliseconds(100), beforeKilling: .milliseconds(100))
+
+    /// The shell command that writes these bytes to its output.
+    private func printing(_ data: Data) -> String {
+        "printf '" + data.map { String(format: "\\%03o", $0) }.joined() + "'"
+    }
+
+    /// A frame for the first tab on a link. `length` is what its header claims, when that isn't the truth.
+    private func frame(_ kind: Unicode.Scalar, _ payload: String = "", length: UInt32? = nil) -> Data {
+        var frame = Data([UInt8(ascii: kind)])
+        withUnsafeBytes(of: UInt32(1).bigEndian) { frame.append(contentsOf: $0) }
+        withUnsafeBytes(of: (length ?? UInt32(payload.utf8.count)).bigEndian) { frame.append(contentsOf: $0) }
+        return frame + Data(payload.utf8)
+    }
+
+    @Test func anAnswerThatCannotBeReadIsStillAnAnswer() async throws {
+        let (backend, listener) = try standIn([
+            printing(Backend.magic),
+            "dd bs=1 count=1 >/dev/null 2>&1",   // until the request is there
+            // The answer has a word where a number belongs; so has an event after it.
+            printing(frame("J", #"{"re":1,"code":"zero"}"#)),
+            printing(frame("J", #"{"ev":7}"#)),
+            printing(frame("J", #"{"ev":"ready"}"#)),
+            "cat >/dev/null",
+        ])
+        // Whoever asked hears nil instead of waiting for good, and the tab goes on.
+        let answer = await backend.ask(BackendRequest(op: "plan", text: "ls"))
+        #expect(answer == nil)
+        await listener.wait { listener.messages.contains { $0.ev == "ready" } }
+        #expect(listener.messages.count == 1 && !listener.closed)
+        backend.close()
+        await listener.wait { listener.closed }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStreamThatCannotBeFollowedClosesTheLink() async throws {
+        let cases: [(bad: Data, why: String)] = [
+            // A frame longer than any the backend sends.
+            (frame("O", length: UInt32(BackendLink.longestFrame) + 1), "more than Swiftty takes"),
+            // A kind there isn't: with its payload, and with one it claims and never sends.
+            (frame("X", "?"), "a kind Swiftty doesn't know (0x58)"),
+            (frame("X", length: 100), "a kind Swiftty doesn't know (0x58)"),
+            // A stretch of a file too short to say which request it answers, sent or only claimed.
+            (frame("B", "ab"), "without the request it answers"),
+            (frame("B", length: 3), "without the request it answers"),
+        ]
+        for (bad, why) in cases {
+            let (backend, listener) = try standIn([printing(Backend.magic), printing(frame("O", "before")), printing(bad),
+                                                   printing(frame("O", "after")), "cat >/dev/null"])
+            // Whoever waits for an answer hears nil, and the tab why its backend is gone.
+            let answer = await backend.ask(BackendRequest(op: "plan", text: "ls"))
+            #expect(answer == nil)
+            await listener.wait { listener.closed }
+            #expect(listener.said?.contains(why) == true, "\(why): \(listener.said ?? "nothing said")")
+            // What came before was still handed over; nothing after is taken for a frame.
+            #expect(String(decoding: listener.output, as: UTF8.self) == "before")
+        }
+    }
+
+    @Test func theEndOfWhatABackendSaidComesWithClosed() async throws {
+        // Its output closes first; what it has to say comes later, and is long.
+        let (backend, listener) = try standIn(["exec 1>&-", "sleep 0.3", "head -c 300000 /dev/zero | tr '\\0' . >&2",
+                                               "echo 'the last words' >&2", "exit 3"])
+        await listener.wait { listener.closed }
+        // The end of it is kept, to the last word.
+        let said = try #require(listener.said)
+        #expect(said.hasSuffix("the last words") && said.count > 1900 && said.count <= 2000)
+        #expect(backend.isClosed)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func closedDoesNotWaitForWhatABackendLeftRunning() async throws {
+        // It starts something that keeps its error output open for ten minutes, says so, and exits.
+        let (_, listener) = try standIn(["sleep 600 >/dev/null </dev/null & echo \"left $!\" >&2", "exit 0"])
+        await listener.wait { listener.closed }
+        // What the backend itself wrote is there, without waiting for what it left behind.
+        let said = try #require(listener.said)
+        let left = try #require(said.hasPrefix("left ") ? Int32(said.dropFirst(5)) : nil, "said: \(said)")
+        #expect(kill(left, SIGTERM) == 0)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aBackendThatWillNotGoIsMadeTo() async throws {
+        // Its output is closed, it reads nothing, shrugs off being told to go, and would stay for good.
+        let (backend, listener) = try standIn(["trap '' TERM", "exec 1>&-", "while :; do sleep 1; done"], patience: little)
+        await listener.wait { listener.closed }
+        #expect(await backend.ask(BackendRequest(op: "plan", text: "ls")) == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aBackendThatReadsNoMoreIsEnded() async throws {
+        // It closes its input, says it is ready, and stays for ten minutes.
+        let (backend, listener) = try standIn(["exec 0<&-", printing(Backend.magic), printing(frame("J", #"{"ev":"ready"}"#)),
+                                               "exec sleep 600"], patience: little)
+        await listener.wait { listener.messages.contains { $0.ev == "ready" } }
+        // What is written now has nobody to read it. That is an error, not a signal that
+        // ends the tests, and it is the only thing here that ends the stand-in.
+        backend.send(BackendRequest(op: "plan", text: "ls"))
+        await listener.wait { listener.closed }
+    }
+
+    @Test func closedIsHeardInItsTurn() async throws {
+        let binary = try #require(Backend.binary(for: Backend.localPlatform), "run scripts/build-backend.sh first")
+        let link = try BackendLink(executable: binary.path, environment: ["HOME": "/var/empty", "PATH": "/usr/bin:/bin"])
+        let heardOne = Listener(), heardTwo = Listener()
+        let one = BackendConnection(on: link) { heardOne.heard($0) }
+        one.send(BackendRequest(op: "init", cwd: "/"))
+        await heardOne.wait { heardOne.messages.contains { $0.ev == "ready" } }
+
+        // Hanging up says `closed` later, not while whoever hung up is still at it; what
+        // was asked and not answered is answered nil just before.
+        var answers: [BackendMessage?] = []
+        one.request(BackendRequest(op: "plan", text: "ls")) { answers.append($0) }
+        one.close()
+        #expect(!heardOne.closed && answers.isEmpty)
+        // The backend went with its last tab: a tab that comes now hears `closed` too, after the first.
+        let two = BackendConnection(on: link) { heardTwo.heard($0) }
+        #expect(!heardTwo.closed)
+        await heardTwo.wait { heardTwo.closed }
+        #expect(heardOne.closed && answers.count == 1 && answers[0] == nil)
+        #expect(await two.ask(BackendRequest(op: "plan", text: "ls")) == nil)
     }
 
     @Test func typedInputReachesTheProgram() async throws {

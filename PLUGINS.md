@@ -29,7 +29,9 @@ everything below (use it for editor help, or to write a plugin in TypeScript).
 3. Click **Reload**. It works at once, in every open tab.
 
 If a file has a mistake, Settings shows it with what's wrong and on which line. A plugin that fails while it
-runs shows the error under its name there; `console.log` writes to the app's error output.
+runs shows the error under its name there. `console.log` writes to the Mac's unified log, as do those
+errors: see them in Console.app (filter by the subsystem `io.github.honzakubita.Swiftty`), or in a terminal with
+`log stream --predicate 'subsystem == "io.github.honzakubita.Swiftty" AND category == "plugins"'`.
 
 ```js
 swiftty.plugin({
@@ -157,7 +159,7 @@ tab.setPills([{ id: "head", symbol: "arrow.triangle.branch", text: "main", tint:
 | `swiftty.storage.get(key, fallback)`, `.set(key, value)` | Small values kept between launches, per plugin (anything JSON can hold) |
 | `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval` | As in a browser. They stop when the plugin is switched off. |
 | `swiftty.lines(text)` | A text's non-empty, trimmed lines (takes `null`) |
-| `console.log(...)` | Writes to the app's error output |
+| `console.log(...)` | Writes to the unified log (Console.app, or `log stream --predicate 'subsystem == "io.github.honzakubita.Swiftty" AND category == "plugins"'`) |
 
 A plugin has the JavaScript language and what is listed here. There is no `require`, no DOM and no direct
 access to the app's windows.

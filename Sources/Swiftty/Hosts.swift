@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import os
 
 /// A machine tabs can run on: this Mac, or one reached with ssh.
 @MainActor
@@ -148,23 +149,94 @@ enum SSH {
           [ "$old" = "$f" ] || rm -f "$old"
         done
         """
-        let arguments = options(interactive: false) + ["--", destination, remoteCommand(script)]
-        return await Task.detached(priority: .userInitiated) { () -> String? in
-            guard let file = try? FileHandle(forReadingFrom: binary) else { return "The backend for that machine is missing from Swiftty." }
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: executable)
-            p.arguments = arguments
-            p.standardInput = file
-            p.standardOutput = FileHandle.nullDevice
-            let errors = Pipe()
-            p.standardError = errors
-            do { try p.run() } catch { return String(describing: error) }
-            let said = errors.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            if p.terminationStatus == 0 { return nil }
-            let text = String(decoding: said, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? "ssh ended with code \(p.terminationStatus)" : text
-        }.value
+        guard let file = try? FileHandle(forReadingFrom: binary) else { return "The backend for that machine is missing from Swiftty." }
+        let ssh = Process()
+        ssh.executableURL = URL(fileURLWithPath: executable)
+        ssh.arguments = options(interactive: false) + ["--", destination, remoteCommand(script)]
+        ssh.standardInput = file
+        ssh.standardOutput = FileHandle.nullDevice
+        switch await finish(ssh) {
+        case .exited(status: 0, _): return nil
+        case .exited(let status, let said): return said.isEmpty ? "ssh ended with code \(status)" : said
+        case .cancelled: return "The upload was cancelled."
+        case .notStarted(let why): return why
+        }
+    }
+
+    /// How a program that was run to its end came out.
+    enum Outcome: Equatable {
+        /// It ran and ended by itself. `said` is what it wrote to its error output.
+        case exited(status: Int32, said: String)
+        /// The task was cancelled: the program was ended, or never started.
+        case cancelled
+        case notStarted(String)
+    }
+
+    /// Start a program and wait for its end without holding a thread, collecting what it
+    /// writes to its error output. Cancelling the task asks the program to end (SIGTERM);
+    /// either way this returns only once the program has ended.
+    static func finish(_ program: Process) async -> Outcome {
+        let errors = Pipe()
+        program.standardError = errors
+        // The program's end, for the one place below that waits for it. The termination
+        // handler may come before that wait or after it has begun.
+        enum Exit { case notYet, awaited(CheckedContinuation<Int32, Never>), status(Int32) }
+        let exit = OSAllocatedUnfairLock(initialState: Exit.notYet)
+        program.terminationHandler = { program in
+            let status = program.terminationStatus
+            let waiting = exit.withLock { exit -> CheckedContinuation<Int32, Never>? in
+                defer { exit = .status(status) }
+                if case .awaited(let waiting) = exit { return waiting }
+                return nil
+            }
+            waiting?.resume(returning: status)
+        }
+        // A cancellation that comes before the program has started keeps it from starting;
+        // one that comes while it runs ends it; one that comes after its end does nothing.
+        enum Phase { case waiting, running, cancelled }
+        let phase = OSAllocatedUnfairLock(initialState: Phase.waiting)
+        return await withTaskCancellationHandler {
+            let start: Result<Bool, any Error> = phase.withLock { phase in
+                guard phase == .waiting else { return .success(false) }
+                do {
+                    try program.run()
+                    phase = .running
+                    return .success(true)
+                } catch {
+                    return .failure(error)
+                }
+            }
+            switch start {
+            case .success(true): break
+            case .success(false): return .cancelled
+            case .failure(let error): return .notStarted(String(describing: error))
+            }
+            // Read as it comes (a pipe that fills up would stall the program), to its end.
+            var said = Data()
+            do {
+                for try await byte in errors.fileHandleForReading.bytes { said.append(byte) }
+            } catch {
+                // The reading was cut short: the task was cancelled. What was said so far is
+                // enough, and the program's end is still waited for below.
+            }
+            // A continuation, which a cancelled task waits on like any other: the handler
+            // above is what resumes it.
+            let status = await withCheckedContinuation { (waiting: CheckedContinuation<Int32, Never>) in
+                let ended = exit.withLock { exit -> Int32? in
+                    if case .status(let status) = exit { return status }
+                    exit = .awaited(waiting)
+                    return nil
+                }
+                if let ended { waiting.resume(returning: ended) }
+            }
+            if Task.isCancelled, status != 0 { return .cancelled }
+            return .exited(status: status, said: String(decoding: said, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        } onCancel: {
+            phase.withLock { phase in
+                if phase == .running { program.terminate() }
+                phase = .cancelled
+            }
+        }
     }
 
     /// The ssh command whose input and output are the backend's, on the shared connection.

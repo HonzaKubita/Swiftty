@@ -1,29 +1,18 @@
 import AppKit
 import SwiftUI
 
-/// What the prompt text view reports to its owner.
-@MainActor
-protocol PromptTextViewDelegate: AnyObject {
-    func promptDidChange(_ view: PromptTextView)
-    /// Return was pressed; `inZsh` when it was ⌘Return (run the line in zsh).
-    func promptSubmit(_ view: PromptTextView, inZsh: Bool)
-    func promptShowEnvironment(_ view: PromptTextView)
-    /// ⌥Tab: when several programs share the command's name, use the next one.
-    func promptCycleProgram(_ view: PromptTextView)
-    func promptCaretMoved(_ view: PromptTextView)
-    /// Return true if the key was handled by the completion list.
-    func promptCompletionKey(_ view: PromptTextView, _ key: PromptTextView.CompletionKey) -> Bool
-    func promptHistory(_ view: PromptTextView, older: Bool) -> String?
-    func promptInterrupt(_ view: PromptTextView)
-    func promptClearScreen(_ view: PromptTextView)
-}
-
 /// The native command prompt: a real NSTextView, so editing, selection,
 /// undo, ⌥/⌘ navigation, services and input methods all work as on macOS.
+///
+/// It shows a `PromptController`'s text, and the controller is its delegate: what is
+/// typed, where the caret is and which command a key stands for are told there.
 final class PromptTextView: NSTextView {
-    enum CompletionKey { case tab, backtab, up, down, accept, dismiss }
-
-    weak var promptDelegate: PromptTextViewDelegate?
+    static let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    /// Room above and below the text.
+    static let verticalInset: CGFloat = 2
+    /// How tall a line of the prompt is with that room: what sits beside the first line
+    /// (the chevron, the hint) is centred on it.
+    static let lineHeight = NSLayoutManager().defaultLineHeight(for: font) + verticalInset * 2
 
     /// Inline suggestion shown after the caret (from history).
     var suggestion: String? { didSet { if suggestion != oldValue { needsDisplay = true } } }
@@ -32,189 +21,191 @@ final class PromptTextView: NSTextView {
     /// it yet and history has no suggestion. Unlike a suggestion, → doesn't insert it.
     var placeholder: String? { didSet { if placeholder != oldValue { needsDisplay = true } } }
 
-    /// History browsing state.
-    private var historyDraft: String?
+    /// How the text is coloured (the command name, quotes, variables).
+    var coloring: PromptController.Coloring? { didSet { if coloring != oldValue { applyColoring() } } }
 
-    static let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+    /// The keyboard belongs to the prompt: it takes it when that becomes so, and when it
+    /// comes into its window while that is so.
+    var isKeyboardTarget = false { didSet { if isKeyboardTarget, !oldValue { takePromptKeyboard() } } }
 
-    convenience init() {
-        self.init(frame: .zero)
-        isRichText = false
-        importsGraphics = false
-        allowsUndo = true
-        isAutomaticQuoteSubstitutionEnabled = false
-        isAutomaticDashSubstitutionEnabled = false
-        isAutomaticTextReplacementEnabled = false
-        isAutomaticSpellingCorrectionEnabled = false
-        isContinuousSpellCheckingEnabled = false
-        isGrammarCheckingEnabled = false
-        isAutomaticLinkDetectionEnabled = false
-        smartInsertDeleteEnabled = false
-        drawsBackground = false
-        font = Self.font
-        textColor = .labelColor
-        insertionPointColor = .controlAccentColor
-        textContainerInset = NSSize(width: 0, height: 2)
-        textContainer?.lineFragmentPadding = 0
-        textContainer?.widthTracksTextView = true
-        isVerticallyResizable = true
-        isHorizontallyResizable = false
-        typingAttributes = [.font: Self.font, .foregroundColor: NSColor.labelColor]
-        setAccessibilityLabel("Command")
+    /// Only the view the controller shows its text in takes the keyboard: one that is on
+    /// its way out (the prompt bar leaves with an animation, and a quick command brings
+    /// the next one in before it is gone) doesn't.
+    private func takePromptKeyboard() {
+        if controller?.view === self { takeKeyboard() }
     }
 
-    var text: String {
-        get { string }
-        set {
-            string = newValue
-            setSelectedRange(NSRange(location: (newValue as NSString).length, length: 0))
-            didChangeText()
-        }
+    /// ⇧ is held in the key press being handled.
+    var shiftHeld: Bool { key?.modifierFlags.contains(.shift) == true }
+
+    /// The text is another (typed, or set from outside): its height may be too, so whoever
+    /// lays the prompt out asks for its size again.
+    func textChanged() {
+        enclosingScrollView?.invalidateIntrinsicContentSize()
+    }
+
+    private var controller: PromptController? { delegate as? PromptController }
+    /// The key press being handled, while one is.
+    private var key: NSEvent?
+
+    /// A prompt on a controller's text. The text is the controller's own storage, so the
+    /// view is given a layout manager and a text container of its own on it (TextKit 1,
+    /// which the colours and the grey suggestion are drawn with).
+    static func make(on controller: PromptController) -> PromptTextView {
+        let layout = NSLayoutManager()
+        controller.storage.addLayoutManager(layout)
+        // The container's width is set when the text is measured, and follows the frame after.
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = false
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+
+        let view = PromptTextView(frame: .zero, textContainer: container)
+        view.minSize = .zero
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = [.width]
+        view.isRichText = false
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticSpellingCorrectionEnabled = false
+        view.isAutomaticTextCompletionEnabled = false
+        view.isContinuousSpellCheckingEnabled = false
+        view.isGrammarCheckingEnabled = false
+        view.isAutomaticLinkDetectionEnabled = false
+        view.smartInsertDeleteEnabled = false
+        view.drawsBackground = false
+        view.font = font
+        view.textColor = .labelColor
+        view.insertionPointColor = .controlAccentColor
+        view.textContainerInset = NSSize(width: 0, height: verticalInset)
+        view.typingAttributes = PromptController.attributes
+        view.setAccessibilityLabel("Command")
+        // The caret is where it was left (in a view that is gone by now).
+        view.setSelectedRange(controller.selectedRange)
+        view.delegate = controller
+        return view
+    }
+
+    /// Take a view made by `make(on:)` off the controller's text again: the text stays, the
+    /// view's part of the chain goes with the view.
+    func detach() {
+        guard let container = textContainer, let layout = container.layoutManager else { return }
+        if let controller, controller.view === self { controller.view = nil }
+        delegate = nil
+        container.textView = nil
+        layout.textStorage?.removeLayoutManager(layout)
     }
 
     var caret: Int { selectedRange().location }
     var caretAtEnd: Bool { selectedRange().length == 0 && caret == (string as NSString).length }
 
-    /// The caret's position in this view's coordinates.
+    /// Where the caret is, in this view's coordinates: asked of the layout, which knows
+    /// where every character is.
     var caretRect: NSRect {
-        let screen = firstRect(forCharacterRange: NSRange(location: caret, length: 0), actualRange: nil)
-        guard let window, screen != .zero else { return .zero }
-        return convert(window.convertFromScreen(screen), from: nil)
+        guard let layoutManager, let textContainer else { return .zero }
+        layoutManager.ensureLayout(for: textContainer)
+        let glyphs = layoutManager.numberOfGlyphs
+        let index = layoutManager.glyphIndexForCharacter(at: caret)
+        var rect: NSRect
+        if index < glyphs {
+            // Before a character: at its left edge, in its line.
+            let line = layoutManager.lineFragmentRect(forGlyphAt: index, effectiveRange: nil)
+            rect = NSRect(x: line.minX + layoutManager.location(forGlyphAt: index).x, y: line.minY, width: 0, height: line.height)
+        } else if layoutManager.extraLineFragmentTextContainer != nil {
+            // After the last line break, or in an empty text: the line that is still to be typed.
+            let line = layoutManager.extraLineFragmentRect
+            rect = NSRect(x: layoutManager.extraLineFragmentUsedRect.minX, y: line.minY, width: 0, height: line.height)
+        } else if glyphs > 0 {
+            // After the last character.
+            let line = layoutManager.lineFragmentRect(forGlyphAt: glyphs - 1, effectiveRange: nil)
+            let last = layoutManager.boundingRect(forGlyphRange: NSRange(location: glyphs - 1, length: 1), in: textContainer)
+            rect = NSRect(x: last.maxX, y: line.minY, width: 0, height: line.height)
+        } else {
+            rect = .zero
+        }
+        rect.origin.x += textContainerOrigin.x
+        rect.origin.y += textContainerOrigin.y
+        return rect
+    }
+
+    // MARK: Size
+
+    /// How tall the text is when wrapped to `width`, with the room above and below it.
+    /// The text is laid out at that width for the answer; the view needn't be that wide yet.
+    func height(forWidth width: CGFloat) -> CGFloat {
+        guard let layoutManager, let textContainer else { return Self.lineHeight }
+        if textContainer.size.width != width { textContainer.size.width = width }
+        layoutManager.ensureLayout(for: textContainer)
+        let text = max(layoutManager.usedRect(for: textContainer).height, Self.font.boundingRectForFont.height)
+        // (It is shown at the width the view has.)
+        if frame.width > 0, frame.width != width { textContainer.size.width = frame.width }
+        return text + Self.verticalInset * 2
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if let textContainer, newSize.width > 0, textContainer.size.width != newSize.width {
+            textContainer.size.width = newSize.width
+        }
     }
 
     // MARK: Keys
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if isKeyboardTarget { takePromptKeyboard() }
+    }
+
+    // Keys reach the controller as the commands the text system makes of them (see
+    // `PromptController.perform`). Left here is what has no command.
     override func keyDown(with event: NSEvent) {
-        // While an input method is composing, Return, arrows, Tab and Escape belong to it.
-        if hasMarkedText() { super.keyDown(with: event); return }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let plain = flags.subtracting([.numericPad, .function, .capsLock]).isEmpty
-        switch event.keyCode {
-        case 0x24, 0x4C: // return, enter
-            if flags.contains(.shift) || flags.contains(.option) {
-                insertNewlineIgnoringFieldEditor(nil)
-                return
-            }
-            if flags.contains(.command) {
-                promptDelegate?.promptSubmit(self, inZsh: true)
-                return
-            }
-            if promptDelegate?.promptCompletionKey(self, .accept) == true { return }
-            promptDelegate?.promptSubmit(self, inZsh: false)
+        // ⌃C, ⌃U and ⌃L. (Not while an input method is composing: every key is its then.)
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if modifiers == .control, !hasMarkedText(), let character = event.charactersIgnoringModifiers?.lowercased(),
+           controller?.perform(controlKey: character, in: self) == true {
             return
-        case 0x30 where flags == .option: // option-tab
-            promptDelegate?.promptCycleProgram(self)
-            return
-        case 0x30 where plain: // tab
-            if promptDelegate?.promptCompletionKey(self, .tab) == true { return }
-            return
-        case 0x30 where flags == .shift: // shift-tab
-            _ = promptDelegate?.promptCompletionKey(self, .backtab)
-            return
-        case 0x35: // escape
-            if promptDelegate?.promptCompletionKey(self, .dismiss) == true { return }
-            if suggestion != nil { suggestion = nil; return }
-            return
-        case 0x7E where plain: // up
-            if promptDelegate?.promptCompletionKey(self, .up) == true { return }
-            if isOnFirstLine, let older = promptDelegate?.promptHistory(self, older: true) {
-                if historyDraft == nil { historyDraft = string }
-                text = older
-                return
-            }
-        case 0x7D where plain: // down
-            if promptDelegate?.promptCompletionKey(self, .down) == true { return }
-            if isOnLastLine, historyDraft != nil {
-                if let newer = promptDelegate?.promptHistory(self, older: false) {
-                    text = newer
-                } else {
-                    text = historyDraft ?? ""
-                    historyDraft = nil
-                }
-                return
-            }
-        case 0x7C where plain || flags == [.function]: // right arrow at the end accepts the suggestion
-            if caretAtEnd, let s = suggestion, !s.isEmpty {
-                insertText(s, replacementRange: selectedRange())
-                suggestion = nil
-                return
-            }
-        default:
-            break
         }
+        key = event
+        defer { key = nil }
         super.keyDown(with: event)
     }
 
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags == .control, let ch = event.charactersIgnoringModifiers?.lowercased() {
-            switch ch {
-            case "c":
-                if string.isEmpty { promptDelegate?.promptInterrupt(self) } else { text = "" }
-                return true
-            case "l":
-                promptDelegate?.promptClearScreen(self)
-                return true
-            case "u":
-                text = ""
-                return true
-            default:
-                break
-            }
-        }
-        if flags == .command, event.charactersIgnoringModifiers == "k" {
-            promptDelegate?.promptClearScreen(self)
-            return true
-        }
-        if flags == .command, event.keyCode == 0x24 || event.keyCode == 0x4C {
-            promptDelegate?.promptSubmit(self, inZsh: true)
-            return true
-        }
-        if flags == [.command, .shift], event.charactersIgnoringModifiers?.lowercased() == "e" {
-            promptDelegate?.promptShowEnvironment(self)
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
+    /// Escape, with nothing of the prompt's to dismiss (the controller was asked first): the
+    /// key is offered to the window's buttons, so a Done button whose key is Escape gets it
+    /// whether or not the prompt has the keys. (A text view would otherwise offer word
+    /// completions; and the window itself isn't sent the key, which would leave full screen.)
+    override func cancelOperation(_ sender: Any?) {
+        if let key { _ = window?.performKeyEquivalent(with: key) }
     }
 
-    private var isOnFirstLine: Bool {
-        !(string as NSString).substring(to: caret).contains("\n")
-    }
+    // MARK: Colours
 
-    private var isOnLastLine: Bool {
-        !(string as NSString).substring(from: caret).contains("\n")
-    }
-
-    override func didChangeText() {
-        super.didChangeText()
-        promptDelegate?.promptDidChange(self)
-        invalidateIntrinsicContentSize()
-    }
-
-    func resetHistoryBrowsing() { historyDraft = nil }
-
-    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
-        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        if !stillSelecting { promptDelegate?.promptCaretMoved(self) }
-    }
-
-    /// Color parts of the text (the command name, quotes, variables) without touching the
-    /// text itself or its undo history.
-    func highlight(_ colors: [(range: NSRange, color: NSColor)]) {
+    /// Colour parts of the text without touching the text itself or its undo history.
+    private func applyColoring() {
         guard let layoutManager else { return }
         let length = (string as NSString).length
         layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: length))
-        for (range, color) in colors where range.length > 0 && NSMaxRange(range) <= length {
-            layoutManager.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: range)
+        guard let coloring else { return }
+        let command: NSColor = switch coloring.action {
+        case "notFound": .systemRed
+        case "shell": .systemPurple
+        default: .systemGreen
         }
-    }
-
-    override var intrinsicContentSize: NSSize {
-        guard let lm = layoutManager, let tc = textContainer else { return super.intrinsicContentSize }
-        lm.ensureLayout(for: tc)
-        let h = max(lm.usedRect(for: tc).height, Self.font.boundingRectForFont.height)
-        return NSSize(width: NSView.noIntrinsicMetric, height: h + textContainerInset.height * 2)
+        for span in coloring.spans where span.len > 0 && span.loc >= 0 && span.loc + span.len <= length {
+            let color: NSColor = switch span.kind {
+            case "command": command
+            case "option": .systemTeal
+            case "string": .systemOrange
+            case "variable", "assignment": .systemBlue
+            default: .systemPurple
+            }
+            layoutManager.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: NSRange(location: span.loc, length: span.len))
+        }
     }
 
     // MARK: Inline suggestion
@@ -226,43 +217,49 @@ final class PromptTextView: NSTextView {
         // The argument's placeholder only where a new word starts.
         if shown.isEmpty, let placeholder, string.isEmpty == false, string.hasSuffix(" ") { shown = placeholder }
         guard !shown.isEmpty else { return }
-        let s = shown
-        let r = caretRect
-        guard r != .zero else { return }
-        let attrs: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: NSColor.tertiaryLabelColor]
-        let line = s.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? s
-        (line as NSString).draw(at: NSPoint(x: r.minX + 1, y: r.minY), withAttributes: attrs)
+        let caret = caretRect
+        let line = shown.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? shown
+        (line as NSString).draw(at: NSPoint(x: caret.minX + 1, y: caret.minY),
+                                withAttributes: [.font: Self.font, .foregroundColor: NSColor.tertiaryLabelColor])
     }
 }
 
-/// SwiftUI wrapper for the prompt.
+/// SwiftUI wrapper for the prompt: the text view, in a scroll view of its own, so a
+/// command of more lines than there is room for can still be seen and edited to its end.
 struct PromptField: NSViewRepresentable {
-    let pane: PaneModel
-    @Bindable var controller: PromptController
+    let controller: PromptController
+    @Environment(\.keyboardTarget) private var keyboardTarget
 
-    func makeNSView(context: Context) -> PromptTextView {
-        let v = PromptTextView()
-        v.promptDelegate = controller
-        controller.textView = v
-        pane.promptView = v
-        v.text = pane.promptText
-        DispatchQueue.main.async { pane.updateFocus() }
-        #if DEBUG
-        controller.runDebugCompletionScript()
-        #endif
-        return v
+    /// The prompt grows with its text up to this height; past it, it scrolls.
+    static let maxHeight: CGFloat = 160
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = false
+        scroll.hasHorizontalScroller = false
+        scroll.verticalScrollElasticity = .none
+        let view = PromptTextView.make(on: controller)
+        scroll.documentView = view
+        controller.view = view
+        return scroll
     }
 
-    func updateNSView(_ v: PromptTextView, context: Context) {
-        v.promptDelegate = controller
-        v.suggestion = controller.suggestion
-        v.placeholder = controller.argumentHelp?.placeholder
-        if v.string != pane.promptText { v.text = pane.promptText }
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? PromptTextView else { return }
+        view.suggestion = controller.suggestion
+        view.placeholder = controller.argumentHelp?.placeholder
+        view.coloring = controller.coloring
+        view.isKeyboardTarget = keyboardTarget == .prompt
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PromptTextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? 400
-        nsView.frame.size.width = width
-        return CGSize(width: width, height: min(nsView.intrinsicContentSize.height, 160))
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context: Context) -> CGSize? {
+        guard let view = scroll.documentView as? PromptTextView, let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        return CGSize(width: width, height: min(view.height(forWidth: width), Self.maxHeight))
+    }
+
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: ()) {
+        (scroll.documentView as? PromptTextView)?.detach()
     }
 }

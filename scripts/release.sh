@@ -31,6 +31,30 @@ SPARKLE_BIN="$ROOT/.build/artifacts/sparkle/Sparkle/bin"
 NOTES_MARKDOWN="$("$ROOT/scripts/release-notes.py" "$VERSION")"
 NOTES_HTML="$("$ROOT/scripts/release-notes.py" "$VERSION" --html)"
 
+# A published release is of one commit, the one its tag will name: what gets built must be
+# exactly that commit, and GitHub must have it. Checked before anything is built.
+COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+if [ "${PUBLISH:-1}" = "1" ]; then
+    CHANGES="$(git -C "$ROOT" status --porcelain)"
+    if [ -n "$CHANGES" ]; then
+        echo "The working tree has changes that aren't committed; a release is built from a commit:" >&2
+        echo "$CHANGES" >&2
+        exit 1
+    fi
+    # The remote that counts is the one the release is published to.
+    ORIGIN="$(git -C "$ROOT" remote get-url origin)"
+    case "$ORIGIN" in
+        *github.com[:/]"$REPO"|*github.com[:/]"$REPO".git) ;;
+        *) echo "The remote \"origin\" ($ORIGIN) isn't github.com/$REPO, where the release goes." >&2; exit 1 ;;
+    esac
+    git -C "$ROOT" fetch --quiet origin
+    ON_ORIGIN="$(git -C "$ROOT" branch --remotes --list 'origin/*' --contains "$COMMIT")"
+    if [ -z "$ON_ORIGIN" ]; then
+        echo "The commit to release ($COMMIT) isn't on github.com/$REPO yet: push it first." >&2
+        exit 1
+    fi
+fi
+
 rm -rf "$OUT"
 mkdir -p "$OUT" "$DIST"
 
@@ -42,13 +66,11 @@ echo "› Archiving"
 mkdir -p "$ARCHIVE/Products/Applications"
 ditto "$ROOT/build/Swiftty.app" "$ARCHIVE/Products/Applications/Swiftty.app"
 # Xcode re-signs everything with Developer ID on export; it needs a team-signed,
-# hardened-runtime app to start from. The backend helpers are signed on their own
-# first: Apple's notary refuses an app with an unsigned program inside.
-for helper in "$ARCHIVE/Products/Applications/Swiftty.app"/Contents/Helpers/*; do
-    codesign --force --options runtime --timestamp=none --sign "$DEV_IDENTITY" "$helper"
-done
-codesign --force --deep --options runtime --timestamp=none --sign "$DEV_IDENTITY" \
-    "$ARCHIVE/Products/Applications/Swiftty.app"
+# hardened-runtime app to start from. Every piece of code in it is signed on its own,
+# from the inside out (see sign.sh): Apple's notary refuses an app with an unsigned
+# program inside, and one signature's options are not right for every piece.
+. "$ROOT/scripts/sign.sh"
+sign_app "$ARCHIVE/Products/Applications/Swiftty.app" "$DEV_IDENTITY" --options runtime --timestamp=none
 cat > "$ARCHIVE/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -140,6 +162,6 @@ EOF
 
 echo "› Built $DMG, $ZIP and $DIST/appcast.xml"
 if [ "${PUBLISH:-1}" = "1" ]; then
-    gh release create "v$VERSION" "$DMG" "$ZIP" "$DIST/appcast.xml" --repo "$REPO" --title "Swiftty $VERSION" --notes "${NOTES:-$NOTES_MARKDOWN}"
+    gh release create "v$VERSION" "$DMG" "$ZIP" "$DIST/appcast.xml" --repo "$REPO" --target "$COMMIT" --title "Swiftty $VERSION" --notes "${NOTES:-$NOTES_MARKDOWN}"
     echo "› Published https://github.com/$REPO/releases/tag/v$VERSION"
 fi

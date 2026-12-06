@@ -21,7 +21,8 @@ final class PluginCatalog {
         var symbol: String?
         /// The plugin's file, relative to the repository.
         var file: String
-        /// The SHA-256 of that file, when the list says: how an installed copy is told from a newer one.
+        /// The SHA-256 of that file, when the list says: how an installed copy is told from a
+        /// newer one, and a download from the file that was listed.
         var sha256: String?
     }
 
@@ -33,6 +34,19 @@ final class PluginCatalog {
     enum State: Equatable {
         case idle, loading, loaded
         case failed(String)
+    }
+
+    /// Where installed plugins live.
+    private let folder: URL
+    /// Reads a file of the repository, by its path there.
+    private let fetch: @Sendable (String) async throws -> Data
+
+    /// - Parameters:
+    ///   - folder: the Plugins folder that plugins are installed into.
+    ///   - fetch: reads a file of the repository, by its path there.
+    init(folder: URL = PluginRegistry.folder, fetch: @escaping @Sendable (String) async throws -> Data = PluginCatalog.fetch) {
+        self.folder = folder
+        self.fetch = fetch
     }
 
     private(set) var entries: [Entry] = []
@@ -48,8 +62,7 @@ final class PluginCatalog {
         state = .loading
         Task {
             do {
-                let data = try await Self.fetch("index.json")
-                entries = try JSONDecoder().decode(Index.self, from: data).plugins.filter { Self.isSafe($0) }
+                entries = try await list()
                 state = .loaded
             } catch {
                 state = .failed(Self.describe(error))
@@ -57,9 +70,14 @@ final class PluginCatalog {
         }
     }
 
+    /// The repository's list as it is now.
+    private func list() async throws -> [Entry] {
+        try JSONDecoder().decode(Index.self, from: try await fetch("index.json")).plugins.filter { Self.isSafe($0) }
+    }
+
     /// Where an entry's plugin lives once installed.
     func file(for entry: Entry) -> URL {
-        PluginRegistry.folder.appendingPathComponent(entry.id + ".js")
+        folder.appendingPathComponent(entry.id + ".js")
     }
 
     func isInstalled(_ entry: Entry) -> Bool {
@@ -85,12 +103,8 @@ final class PluginCatalog {
         Task {
             defer { installing.remove(entry.id) }
             do {
-                let data = try await Self.fetch(entry.file)
-                // Only something Swiftty can load, and only the plugin that was asked for.
-                guard let source = String(data: data, encoding: .utf8) else { throw PluginScript.LoadError(description: "the file isn't text") }
-                let plugin = try PluginScript(source: source, file: file(for: entry))
-                guard plugin.id == entry.id else { throw PluginScript.LoadError(description: "the file is a different plugin (\(plugin.id))") }
-                try FileManager.default.createDirectory(at: PluginRegistry.folder, withIntermediateDirectories: true)
+                let data = try await download(entry)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try data.write(to: file(for: entry), options: .atomic)
                 PluginRegistry.shared.reload()
             } catch {
@@ -99,13 +113,50 @@ final class PluginCatalog {
         }
     }
 
+    /// A plugin's file as the repository has it now, checked against the list (see `check`).
+    /// The list was read some time ago, and the repository may have changed since: when
+    /// the file isn't the one listed, the list is read again, once, and the file held to that.
+    func download(_ entry: Entry) async throws -> Data {
+        let data = try await fetch(entry.file)
+        var listed = entry
+        if !Self.isListed(data, in: entry) {
+            entries = try await list()
+            state = .loaded
+            guard let now = entries.first(where: { $0.id == entry.id }) else {
+                throw PluginScript.LoadError(description: "the repository doesn't list this plugin any more")
+            }
+            listed = now
+        }
+        try Self.check(data, is: listed, at: file(for: listed))
+        return data
+    }
+
+    /// True when a file is the one an entry lists, as far as the entry says (by its SHA-256).
+    nonisolated static func isListed(_ data: Data, in entry: Entry) -> Bool {
+        guard let listed = entry.sha256 else { return true }
+        return listed.lowercased() == PluginScript.digest(of: data)
+    }
+
+    /// Only what the list promised is installed: the very file it lists (when it gives the
+    /// file's SHA-256), something Swiftty can load, and the plugin that was asked for.
+    /// - Parameter file: where the plugin will live.
+    static func check(_ data: Data, is entry: Entry, at file: URL) throws {
+        guard isListed(data, in: entry) else {
+            throw PluginScript.LoadError(description: "the repository's list is out of date: the file there isn't the one it lists (its SHA-256 differs). Try again in a little while.")
+        }
+        guard let source = String(data: data, encoding: .utf8) else { throw PluginScript.LoadError(description: "the file isn't text") }
+        let plugin = try PluginScript(source: source, file: file)
+        guard plugin.id == entry.id else { throw PluginScript.LoadError(description: "the file is a different plugin (\(plugin.id))") }
+    }
+
     /// An entry may only name a plain .js file inside the repository's plugins folder.
     nonisolated static func isSafe(_ entry: Entry) -> Bool {
         let allowed = Set("abcdefghijklmnopqrstuvwxyz0123456789-_")
         return !entry.id.isEmpty && entry.id.allSatisfy(allowed.contains) && entry.file == "plugins/\(entry.id).js"
     }
 
-    private nonisolated static func fetch(_ path: String) async throws -> Data {
+    /// A file of the repository on GitHub.
+    nonisolated static func fetch(_ path: String) async throws -> Data {
         var request = URLRequest(url: base.appendingPathComponent(path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("Swiftty", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await URLSession.shared.data(for: request)

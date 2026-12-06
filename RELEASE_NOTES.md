@@ -5,6 +5,28 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.5.2
+
+### Fixed
+
+- **No stub of a scroll bar in an empty tab.** A small piece of the scroll bar could sit just above the prompt before there was anything to scroll.
+- **The list follows a finished command at once.** When a command ended, the list could sit a little short of its end for a moment before catching up.
+- **The keyboard is where you expect it.** After a command or a full-screen program ended, or after a file, the file browser, the variables list or the host picker was closed, typing could go nowhere, or to a finished block. The prompt, the running program and whatever is open over the tab now each take the keyboard when it is their turn.
+- **The variables list and the host picker are ready to type in every time.** Opened a second time, their filter field could come up without the keyboard, and Escape would not close them.
+- **A table opened with `view` has the keys at once.** The arrow keys and ⌘C work in a CSV file as soon as it is shown.
+- **The prompt keeps what you typed when you switch tabs.** A half-typed command, the place of the caret and undo are still there when you come back.
+- **↑ goes back through the whole history.** It stopped at the most recent command.
+- **A long command can be scrolled.** A prompt of more lines than fit in it scrolls, instead of hiding the lines past its edge.
+- **Renaming a tab takes the keyboard, and gives it back.** The name field is ready to type in when it appears, and when you are done the prompt (or the running program) has the keys again.
+- **A command that was running when the connection ended keeps its output.** What it had printed stays as a block, and a full-screen program no longer leaves its last screen frozen in the tab.
+- **A file that can't be brought over from a server says why.** The viewer used to guess that the connection was gone.
+
+### Changed
+
+- The block list has no scroll bar for now. The system's bar takes room of its own when a mouse is plugged in, which made the blocks change width; scrolling itself works as before.
+- The prompt's keys go through the system's text input: Return, Tab, Escape and the arrows follow your own key bindings if you have any, and an input method that is composing gets them first. ⌃C and ⌃U empty the line as an edit that ⌘Z takes back.
+- Running a block's command again, or clicking a pill, leaves what you were typing in the prompt.
+
 ## 0.5.1
 
 ### Fixed

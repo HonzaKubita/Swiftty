@@ -1,19 +1,34 @@
 import AppKit
 import SwiftUI
 
+/// A line of text in a Markdown page: as it was written, and with its bold, italics, links
+/// and `code` applied (worked out once, when the page is read, not each time it is drawn).
+struct MarkdownText: Equatable, Sendable {
+    let source: String
+    let styled: AttributedString
+
+    init(_ source: String) {
+        self.source = source
+        styled = Markdown.inline(source)
+    }
+
+    // (How it is styled follows from how it was written.)
+    static func == (a: MarkdownText, b: MarkdownText) -> Bool { a.source == b.source }
+}
+
 /// One piece of a Markdown page: a heading, a paragraph, a list…
-struct MarkdownBlock: Identifiable, Equatable {
-    enum Kind: Equatable {
-        case heading(level: Int, text: String)
-        case paragraph(String)
+struct MarkdownBlock: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case heading(level: Int, text: MarkdownText)
+        case paragraph(MarkdownText)
         case code(String, language: String?)
         case quote([MarkdownBlock])
         case list(ordered: Bool, start: Int, items: [Item])
-        case table(header: [String], rows: [[String]])
+        case table(header: [MarkdownText], rows: [[MarkdownText]])
         case rule
     }
 
-    struct Item: Equatable {
+    struct Item: Equatable, Sendable {
         /// nil for a plain item; true or false for a task ("- [x] done").
         var done: Bool?
         var blocks: [MarkdownBlock]
@@ -30,6 +45,11 @@ enum Markdown {
     static func parse(_ text: String) -> [MarkdownBlock] {
         var next = 0
         return blocks(text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n"), &next)
+    }
+
+    /// The same, read away from the main thread: a page can be long.
+    @concurrent static func read(_ text: String) async -> [MarkdownBlock] {
+        parse(text)
     }
 
     private static func blocks(_ lines: [String], _ next: inout Int) -> [MarkdownBlock] {
@@ -57,7 +77,7 @@ enum Markdown {
                 continue
             }
             if let heading = heading(trimmed) {
-                add(.heading(level: heading.level, text: heading.text))
+                add(.heading(level: heading.level, text: MarkdownText(heading.text)))
                 i += 1
                 continue
             }
@@ -88,7 +108,7 @@ enum Markdown {
                     rows.append(Array(row.prefix(header.count)))
                     i += 1
                 }
-                add(.table(header: header, rows: rows))
+                add(.table(header: header.map { MarkdownText($0) }, rows: rows.map { row in row.map { MarkdownText($0) } }))
                 continue
             }
             if let first = marker(line) {
@@ -136,7 +156,7 @@ enum Markdown {
                 if following.isEmpty { break }
                 // A line of === or --- under it makes it a heading.
                 if paragraph.count == 1, following.allSatisfy({ $0 == "=" }) || (following.allSatisfy({ $0 == "-" }) && following.count >= 2) {
-                    add(.heading(level: following.hasPrefix("=") ? 1 : 2, text: paragraph[0]))
+                    add(.heading(level: following.hasPrefix("=") ? 1 : 2, text: MarkdownText(paragraph[0])))
                     paragraph = []
                     i += 1
                     break
@@ -145,7 +165,7 @@ enum Markdown {
                 paragraph.append(following)
                 i += 1
             }
-            if !paragraph.isEmpty { add(.paragraph(paragraph.joined(separator: "\n"))) }
+            if !paragraph.isEmpty { add(.paragraph(MarkdownText(paragraph.joined(separator: "\n")))) }
         }
         return out
     }
@@ -226,15 +246,26 @@ enum Markdown {
 
     /// A line's text with its bold, italics, links and `code` applied.
     static func inline(_ text: String) -> AttributedString {
-        // An image can't be shown in a line of text: its description stands for it, as a link.
-        let source = text.replacingOccurrences(of: "![", with: "[")
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .inlineOnlyPreservingWhitespace
         options.failurePolicy = .returnPartiallyParsedIfPossible
-        guard var styled = try? AttributedString(markdown: source, options: options) else { return AttributedString(text) }
-        for run in styled.runs where run.inlinePresentationIntent?.contains(.code) == true {
-            styled[run.range].font = .system(.body, design: .monospaced)
-            styled[run.range].backgroundColor = Color.primary.opacity(0.08)
+        guard var styled = try? AttributedString(markdown: text, options: options) else { return AttributedString(text) }
+        // (From the end, so that a run whose text is replaced doesn't move the ones still to come.)
+        for run in styled.runs.reversed() {
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                styled[run.range].font = .system(.body, design: .monospaced)
+                styled[run.range].backgroundColor = Color.primary.opacity(0.08)
+            }
+            // An image can't be shown in a line of text: its description stands for it, as a
+            // link; and for one without a description, its file's name.
+            if let image = run.imageURL {
+                var attributes = run.attributes
+                attributes.imageURL = nil
+                if attributes.link == nil { attributes.link = image }
+                let description = String(styled[run.range].characters)
+                let shown = description == "\u{FFFC}" ? image.lastPathComponent : description
+                styled.replaceSubrange(run.range, with: AttributedString(shown, attributes: attributes))
+            }
         }
         return styled
     }
@@ -243,9 +274,10 @@ enum Markdown {
 /// A Markdown text as a page: native text and controls, selectable, with links that open.
 struct MarkdownPage: View {
     let text: String
+    /// The text as blocks: read once for each text, not each time the page is drawn.
+    @State private var blocks: [MarkdownBlock] = []
 
     var body: some View {
-        let blocks = Markdown.parse(text)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 ForEach(blocks) { MarkdownBlockView(block: $0) }
@@ -262,6 +294,11 @@ struct MarkdownPage: View {
             NSWorkspace.shared.open(url)
             return .handled
         })
+        .task(id: text) {
+            let read = await Markdown.read(text)
+            // (Not when the text changed meanwhile: the reading of the newer text is the one to show.)
+            if !Task.isCancelled { blocks = read }
+        }
     }
 }
 
@@ -272,14 +309,14 @@ private struct MarkdownBlockView: View {
         switch block.kind {
         case .heading(let level, let text):
             VStack(alignment: .leading, spacing: 6) {
-                Text(Markdown.inline(text))
+                Text(text.styled)
                     .font(.system(size: [26, 21, 17, 15, 14, 13][min(level, 6) - 1], weight: level <= 2 ? .bold : .semibold))
                     .foregroundStyle(level == 6 ? .secondary : .primary)
                 if level <= 2 { Divider() }
             }
             .padding(.top, level <= 2 ? 8 : 2)
         case .paragraph(let text):
-            Text(Markdown.inline(text))
+            Text(text.styled)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
         case .code(let code, _):
@@ -323,13 +360,13 @@ private struct MarkdownBlockView: View {
         case .table(let header, let rows):
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
                 GridRow {
-                    ForEach(Array(header.enumerated()), id: \.offset) { Text(Markdown.inline($1)).fontWeight(.semibold) }
+                    ForEach(Array(header.enumerated()), id: \.offset) { Text($1.styled).fontWeight(.semibold) }
                 }
                 Divider()
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     GridRow {
                         ForEach(Array(row.enumerated()), id: \.offset) {
-                            Text(Markdown.inline($1)).fixedSize(horizontal: false, vertical: true)
+                            Text($1.styled).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Divider()

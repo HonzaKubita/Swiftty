@@ -1,4 +1,84 @@
+import AppKit
 import SwiftUI
+
+/// The text field of a list that is filtered by typing (the variables list, the host
+/// picker). The keys are the field's while its list is up: ↑, ↓ and Tab move in the list,
+/// Return chooses, Escape closes. It is an AppKit field, which takes the keyboard the way
+/// the pane's other views do (see `NSView.takeKeyboard`), and hears the keys as the
+/// commands the text system makes of them.
+struct FilterField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    /// The keyboard belongs to the field.
+    var hasKeyboard = true
+    /// ↓ and Tab (1), ↑ and ⇧Tab (-1).
+    let onMove: (Int) -> Void
+    let onSubmit: () -> Void
+    let onCancel: () -> Void
+    /// ⌘⌫, where the list has something to remove.
+    var onRemove: (() -> Void)?
+
+    final class Field: NSTextField {
+        var isKeyboardTarget = false { didSet { if isKeyboardTarget, !oldValue { takeKeyboard() } } }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if isKeyboardTarget { takeKeyboard() }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var field: FilterField
+
+        init(_ field: FilterField) { self.field = field }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let control = notification.object as? NSTextField else { return }
+            field.text = control.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+            switch command {
+            case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)): field.onMove(1)
+            case #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertBacktab(_:)): field.onMove(-1)
+            case #selector(NSResponder.insertNewline(_:)): field.onSubmit()
+            case #selector(NSResponder.cancelOperation(_:)): field.onCancel()
+            case #selector(NSResponder.deleteToBeginningOfLine(_:)):
+                guard let onRemove = field.onRemove else { return false }
+                onRemove()
+            default: return false
+            }
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> Field {
+        let view = Field()
+        view.isBordered = false
+        view.drawsBackground = false
+        view.focusRingType = .none
+        view.font = .systemFont(ofSize: 15)
+        view.lineBreakMode = .byTruncatingTail
+        view.cell?.isScrollable = true
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateNSView(_ view: Field, context: Context) {
+        context.coordinator.field = self
+        if view.placeholderString != placeholder { view.placeholderString = placeholder }
+        if view.stringValue != text { view.stringValue = text }
+        view.isKeyboardTarget = hasKeyboard
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView view: Field, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width: width, height: view.intrinsicContentSize.height)
+    }
+}
 
 /// ⇧⌘E (or `export` alone): the tab's variables as a list instead of a wall of text.
 /// Type to filter, ↑↓ to move, Return to edit the variable in the prompt, ⌘⌫ to remove it.
@@ -6,7 +86,7 @@ struct EnvironmentList: View {
     let pane: PaneModel
     @State private var query = ""
     @State private var selection = 0
-    @FocusState private var focused: Bool
+    @Environment(\.keyboardTarget) private var keyboardTarget
 
     private var variables: [(name: String, value: String)] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -18,23 +98,27 @@ struct EnvironmentList: View {
 
     var body: some View {
         let variables = variables
+        ZStack(alignment: .top) {
+            // A click outside closes it.
+            Color.clear
+                .contentShape(.rect)
+                .onTapGesture { close() }
+            list(variables)
+                .padding(.top, 40)
+        }
+        .onChange(of: query) { selection = 0 }
+    }
+
+    private func list(_ variables: [(name: String, value: String)]) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "list.bullet.rectangle").foregroundStyle(.secondary)
-                TextField("Filter \(pane.context.environment.count) variables", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 15))
-                    .focused($focused)
-                    .onSubmit { edit(variables) }
-                    .onKeyPress(.downArrow) { move(1, in: variables); return .handled }
-                    .onKeyPress(.upArrow) { move(-1, in: variables); return .handled }
-                    .onKeyPress(.tab) { move(1, in: variables); return .handled }
-                    .onKeyPress(.escape) { close(); return .handled }
-                    .onKeyPress(.delete, phases: .down) { press in
-                        guard press.modifiers.contains(.command) else { return .ignored }
-                        remove(variables)
-                        return .handled
-                    }
+                FilterField(text: $query, placeholder: "Filter \(pane.context.environment.count) variables",
+                            hasKeyboard: keyboardTarget == .variables,
+                            onMove: { move($0, in: variables) },
+                            onSubmit: { edit(variables) },
+                            onCancel: { close() },
+                            onRemove: { remove(variables) })
                 Text("↩ edit   ⌘⌫ remove").font(.caption).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 14)
@@ -65,9 +149,6 @@ struct EnvironmentList: View {
         .frame(width: 560)
         .glassEffect(.regular, in: .rect(cornerRadius: 16))
         .shadow(color: .black.opacity(0.25), radius: 24, y: 10)
-        .onAppear { focused = true }
-        .onChange(of: query) { selection = 0 }
-        .onExitCommand { close() }
     }
 
     private func row(_ variable: (name: String, value: String), selected: Bool) -> some View {
@@ -108,9 +189,10 @@ struct EnvironmentList: View {
         selection = min(selection, max(variables.count - 2, 0))
     }
 
+    /// Escape, a click outside, a variable chosen: the list goes. (The keys are then the
+    /// prompt's or the running program's again, which take them.)
     private func close() {
         pane.showingEnvironment = false
-        DispatchQueue.main.async { pane.focus() }
     }
 }
 
@@ -119,12 +201,8 @@ extension View {
     func environmentList(_ pane: PaneModel) -> some View {
         overlay(alignment: .top) {
             if pane.showingEnvironment {
-                ZStack(alignment: .top) {
-                    Color.black.opacity(0.001)
-                        .onTapGesture { pane.showingEnvironment = false }
-                    EnvironmentList(pane: pane).padding(.top, 40)
-                }
-                .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+                EnvironmentList(pane: pane)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
         }
         .animation(.snappy(duration: 0.18), value: pane.showingEnvironment)

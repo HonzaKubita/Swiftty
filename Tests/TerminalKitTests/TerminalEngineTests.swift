@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Metal
 import Testing
 @testable import TerminalKit
 
@@ -51,5 +52,19 @@ struct TerminalEngineTests {
         #expect(t.encode(try key("\u{03}", plain: "c", code: 0x08, flags: .control)) == Data([0x03]))
         #expect(t.encode(try key("\u{04}", plain: "d", code: 0x02, flags: .control)) == Data([0x04]))
         #expect(t.encode(try key("\u{F702}", code: 0x7B, flags: [.numericPad, .function])) == Data("\u{1b}[D".utf8))
+    }
+}
+
+@MainActor
+struct TerminalRendererTests {
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil, "needs a Metal device"))
+    func buildsItsPipeline() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        // The shader compiles and the pipeline is made. That is all: no frame is drawn.
+        // The numbers below are where Metal's layout rules put the fields of the shader's
+        // Instance struct, written out by hand: they pin Swift's side, and compare nothing.
+        #expect(TerminalRenderer(device: device, font: .monospacedSystemFont(ofSize: 13, weight: .regular), scale: 2) != nil)
+        #expect(MemoryLayout<Instance>.stride == 64)
+        #expect(MemoryLayout<Instance>.offset(of: \.color) == 32 && MemoryLayout<Instance>.offset(of: \.kind) == 48)
     }
 }

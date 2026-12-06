@@ -21,9 +21,9 @@ func openPTY() (*os.File, string, error) {
 		return nil, "", err
 	}
 	name := make([]byte, 128)
-	if err = ioctl(uintptr(fd), syscall.TIOCPTYGRANT, 0); err == nil {
-		if err = ioctl(uintptr(fd), syscall.TIOCPTYUNLK, 0); err == nil {
-			err = ioctl(uintptr(fd), syscall.TIOCPTYGNAME, uintptr(unsafe.Pointer(&name[0])))
+	if err = ioctl(uintptr(fd), syscall.TIOCPTYGRANT, nil); err == nil {
+		if err = ioctl(uintptr(fd), syscall.TIOCPTYUNLK, nil); err == nil {
+			err = ioctl(uintptr(fd), syscall.TIOCPTYGNAME, unsafe.Pointer(&name[0]))
 		}
 	}
 	if err != nil {
@@ -34,4 +34,9 @@ func openPTY() (*os.File, string, error) {
 		name = name[:end]
 	}
 	return os.NewFile(uintptr(fd), "/dev/ptmx"), string(name), nil
+}
+
+// selectFiles is select(2): it leaves in the sets what can be read and written now.
+func selectFiles(count int, read, write *syscall.FdSet, timeout *syscall.Timeval) error {
+	return syscall.Select(count, read, write, nil, timeout)
 }

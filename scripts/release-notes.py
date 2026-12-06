@@ -29,11 +29,21 @@ def section(version: str) -> str:
 
 
 def inline(text: str) -> str:
+    # Code spans are taken out first and put back last: what is inside one is not Markdown,
+    # so a * or _ in it must neither start nor end emphasis. In their place stands a
+    # number between two NUL characters, which no text has.
+    spans = []
+
+    def set_aside(match: re.Match) -> str:
+        spans.append("<code>" + html.escape(match.group(1), quote=False) + "</code>")
+        return f"\0{len(spans) - 1}\0"
+
+    text = re.sub(r"`([^`]+)`", set_aside, text.replace("\0", ""))
     text = html.escape(text, quote=False)
-    text = re.sub(r"`([^`]+)`", r"<code>\1</code>", text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
     text = re.sub(r"(?<![*\w])[*_]([^*_]+)[*_](?![*\w])", r"<em>\1</em>", text)
-    return re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', text)
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', text)
+    return re.sub(r"\0(\d+)\0", lambda match: spans[int(match.group(1))], text)
 
 
 def as_html(markdown: str) -> str:

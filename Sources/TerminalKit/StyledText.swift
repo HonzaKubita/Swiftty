@@ -192,31 +192,20 @@ public struct StyledText: Sendable, Hashable {
 }
 
 extension TerminalEngine {
-    private func gridRef(tag: GhosttyPointTag, x: Int, y: Int) -> GhosttyGridRef? {
-        guard let terminal else { return nil }
-        var point = GhosttyPoint()
-        point.tag = tag
-        point.value.coordinate = GhosttyPointCoordinate(x: UInt16(x), y: UInt32(y))
-        var ref = GhosttyGridRef()
-        return ghostty_terminal_grid_ref(terminal, point, &ref) == GHOSTTY_SUCCESS ? ref : nil
-    }
-
-    /// Format a selection as VT (unwrapped, trimmed).
-    private func format(_ selection: GhosttySelection?, vt: Bool) -> String? {
+    /// The whole screen, scrollback first, as text with VT escape sequences: wrapped lines
+    /// joined, cells never written to left out at the ends of lines.
+    private func formatAsVT() -> String? {
         guard let terminal else { return nil }
         var formatter: GhosttyFormatter?
         guard ghostty_formatter_terminal_new(nil, &formatter, terminal) == GHOSTTY_SUCCESS, let formatter else { return nil }
         defer { ghostty_formatter_free(formatter) }
-        var emit = vt ? GHOSTTY_FORMATTER_FORMAT_VT : GHOSTTY_FORMATTER_FORMAT_PLAIN
+        var emit = GHOSTTY_FORMATTER_FORMAT_VT
         ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit)
         var yes = true
         ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &yes)
         ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_TRIM, &yes)
         var extras: GhosttyFormatterExtras = 0
         ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EXTRAS, &extras)
-        if var selection {
-            ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection)
-        }
         var ptr: UnsafeMutablePointer<UInt8>?
         var len = 0
         guard ghostty_formatter_format_alloc(formatter, nil, &ptr, &len) == GHOSTTY_SUCCESS, let ptr else { return nil }
@@ -226,8 +215,15 @@ extension TerminalEngine {
 
     /// Everything the program printed, scrollback included, as styled text: lines unwrapped,
     /// trailing blanks trimmed. (A full-screen program's alternate screen isn't part of it.)
+    ///
+    /// The library formats the screen as VT text, and that text is parsed back into runs.
+    /// Reading the cells themselves would need no parser, but the library has no way to
+    /// walk the whole screen's cells: each cell is a lookup that starts at the top of the
+    /// scrollback, which at 50,000 lines takes several times as long as this does (up to
+    /// a second, on the main thread, when a command ends). Worth doing again once the
+    /// library can step from one cell or row to the next.
     public func captureOutput() -> StyledText {
-        guard let vt = format(nil, vt: true) else { return StyledText() }
+        guard let vt = formatAsVT() else { return StyledText() }
         return StyledText.parse(vt: vt)
     }
 

@@ -29,14 +29,20 @@ const RCName = ".swifttyrc"
 
 func rcPath(home string) string { return strings.TrimSuffix(home, "/") + "/" + RCName }
 
-// baseEnvironment is what a tab starts with before the startup file is read.
-func baseEnvironment(lang string, shell bridge) map[string]string {
+// ownEnvironment is the environment the backend itself was started with.
+func ownEnvironment() map[string]string {
 	env := map[string]string{}
 	for _, kv := range os.Environ() {
 		if eq := strings.IndexByte(kv, '='); eq > 0 {
 			env[kv[:eq]] = kv[eq+1:]
 		}
 	}
+	return env
+}
+
+// baseEnvironment is what a tab starts with before the startup file is read.
+func baseEnvironment(lang string, shell bridge) map[string]string {
+	env := ownEnvironment()
 	if runtime.GOOS == "darwin" {
 		// What /usr/libexec/path_helper works out for a login shell.
 		paths := pathLines("/etc/paths")
@@ -121,18 +127,19 @@ func environmentFile(file string) map[string]string {
 	return out
 }
 
-// readRC applies the startup file's lines to the shell and returns what was wrong with
-// the lines it couldn't use. A missing file is no problem.
+// readRC applies the startup file's statements to the shell and returns what was wrong
+// with the ones it couldn't use. Where a statement ends is the tokenizer's to say: at a
+// line break, unless that is inside quotes (a value of several lines is one statement).
 func (s *Shell) readRC(text string) []string {
 	var problems []string
-	for number, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		p := s.plan(line)
+	src := read(text)
+	line := 1
+	for at := 0; at < len(src.chars); {
+		t := s.scan(src, at, true)
+		p := s.planTokens(src, t, map[string]bool{})
 		problem := ""
 		switch {
+		case p.Action == "empty": // a blank line, or only a comment
 		case p.Action == "assign":
 			for k, v := range p.assign {
 				s.Env[k] = v
@@ -143,12 +150,22 @@ func (s *Shell) readRC(text string) []string {
 			}
 		case p.Action == "incomplete":
 			problem = p.Message
+			// A quote that never closes has taken the rest of the file with it.
+			if _, rest, more := strings.Cut(string(src.chars[at:]), "\n"); t.runsOn && more && strings.TrimSpace(rest) != "" {
+				problem += " (nothing after this line was read)"
+			}
 		default:
 			problem = "only export, unset, alias, unalias and NAME=value lines work here"
 		}
 		if problem != "" {
-			problems = append(problems, RCName+" line "+strconv.Itoa(number+1)+": "+problem)
+			problems = append(problems, RCName+" line "+strconv.Itoa(line)+": "+problem)
 		}
+		for _, c := range src.chars[at:t.next] {
+			if c == '\n' {
+				line++
+			}
+		}
+		at = t.next
 	}
 	return problems
 }
@@ -163,9 +180,10 @@ var notSetup = map[string]bool{"PATH": true, "HOME": true, "USER": true, "LOGNAM
 var notSetupPrefixes = []string{"SSH_", "XPC_", "__CF", "XDG_SESSION", "XDG_RUNTIME", "DBUS_", "ITERM_", "P9K_", "_P9K_",
 	"ZSH", "BASH", "LC_TERMINAL", "VSCODE_", "GHOSTTY_", "KITTY_", "WEZTERM_", "WARP_"}
 
-// A name Swiftty's own alias line can carry: nothing its command language reads as syntax.
+// A name Swiftty's own alias line can carry: nothing its command language, or a shell's,
+// reads as syntax.
 func plainName(name string) bool {
-	return name != "" && !strings.ContainsAny(name, " \t\n|&;<>()$`\"'\\*?=~#")
+	return name != "" && !strings.ContainsAny(name, " \t\r\n|&;<>()$`\"'\\*?=~#{}[]")
 }
 
 // rcText writes a startup file that sets up what a shell's own startup files did: the

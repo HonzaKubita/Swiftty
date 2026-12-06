@@ -15,7 +15,7 @@ struct ReleaseNotes: Equatable {
     /// Newest first, as the file has them.
     var versions: [Version] = []
 
-    /// The version of the app that is running.
+    /// The version of the app that is running; empty when it isn't running from an app bundle.
     static var current: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     }
@@ -68,7 +68,8 @@ struct ReleaseNotes: Equatable {
     }
 }
 
-/// What's new, as a sheet: this version's notes, and the earlier ones on request.
+/// What's new: this version's notes, and the earlier ones on request. A sheet on the first
+/// window after an update; a window of its own from the Help menu.
 struct WhatsNewView: View {
     let notes: ReleaseNotes
     /// The version to open on.
@@ -123,9 +124,4 @@ struct WhatsNewView: View {
         }
         return text
     }
-}
-
-extension Notification.Name {
-    /// Help › What's New in Swiftty: the key window shows the release notes.
-    static let showWhatsNew = Notification.Name("SwifttyShowWhatsNew")
 }

@@ -1,8 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// First-launch welcome: what Swiftty is, in a few lines, then bringing the person's
-/// zsh or bash setup over to Swiftty's own startup file.
+/// The welcome: what Swiftty is, in a few lines, then bringing the person's zsh or bash
+/// setup over to Swiftty's own startup file. A sheet on the first window at the first
+/// launch; a window of its own from the Help menu.
 struct OnboardingView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
@@ -10,12 +11,21 @@ struct OnboardingView: View {
     @State private var startupFile: StartupFile?
 
     var body: some View {
-        if settingUp, let startupFile {
-            StartupFileView(file: startupFile, dismissTitle: "Skip", saveTitle: "Save and Start") { finish() }
-                .padding(28)
-                .frame(width: 580)
-        } else {
-            welcome
+        ZStack {
+            if settingUp, let startupFile {
+                StartupFileView(file: startupFile, dismissTitle: "Skip", saveTitle: "Save and Start") { finish() }
+                    .padding(28)
+                    .frame(width: 580)
+            } else {
+                welcome
+            }
+        }
+        // Closed by something other than its own buttons (as a window, its close button):
+        // the backend that was here for the startup file goes, and the next time starts over.
+        .onDisappear {
+            startupFile?.close()
+            startupFile = nil
+            settingUp = false
         }
     }
 
@@ -56,15 +66,6 @@ struct OnboardingView: View {
         }
         .padding(36)
         .frame(width: 540)
-        #if DEBUG
-        // SWIFTTY_DEBUG_SETUP: go on to the startup file after a moment.
-        .task {
-            guard ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SETUP"] != nil else { return }
-            try? await Task.sleep(for: .seconds(4))
-            startupFile = StartupFile()
-            settingUp = true
-        }
-        #endif
     }
 
     private func finish() {

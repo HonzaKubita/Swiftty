@@ -1,16 +1,21 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 /// Swiftty → Settings… (⌘,).
 struct SettingsView: View {
-    @State private var tab = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SETTINGS"] ?? "general"
+    enum Pane: Hashable {
+        case general, quickTerminal, plugins, hosts
+    }
+
+    @State private var pane = Pane.general
 
     var body: some View {
-        TabView(selection: $tab) {
-            Tab("General", systemImage: "gearshape", value: "general") { GeneralSettings() }
-            Tab("Quick Terminal", systemImage: "rectangle.inset.filled.on.rectangle", value: "quick") { QuickTerminalSettings() }
-            Tab("Plugins", systemImage: "puzzlepiece.extension", value: "plugins") { PluginsSettings() }
-            Tab("Hosts", systemImage: "server.rack", value: "hosts") { HostsSettings() }
+        TabView(selection: $pane) {
+            Tab("General", systemImage: "gearshape", value: Pane.general) { GeneralSettings() }
+            Tab("Quick Terminal", systemImage: "rectangle.inset.filled.on.rectangle", value: Pane.quickTerminal) { QuickTerminalSettings() }
+            Tab("Plugins", systemImage: "puzzlepiece.extension", value: Pane.plugins) { PluginsSettings() }
+            Tab("Hosts", systemImage: "server.rack", value: Pane.hosts) { HostsSettings() }
         }
         .frame(width: 520)
         .scenePadding()
@@ -56,9 +61,16 @@ struct QuickTerminalSettings: View {
             Section {
                 Toggle("Enable the Quick Terminal", isOn: $settings.quickTerminalEnabled)
                 LabeledContent("Hotkey") {
-                    HotkeyRecorder(hotkey: $settings.hotkey)
+                    HotkeyRecorder(hotkey: $settings.hotkey) { recording in app.quick?.suspendHotkey(recording) }
                 }
                 .disabled(!settings.quickTerminalEnabled)
+                if app.quick?.hotkeyRefused == true {
+                    Label("macOS didn't let Swiftty have \(settings.hotkey.display): something else may be using it. Choose another shortcut.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Toggle("Hide the Dock icon when no other window is open", isOn: $settings.hideDockWithoutWindows)
                     .disabled(!settings.quickTerminalEnabled)
             } footer: {
@@ -72,41 +84,128 @@ struct QuickTerminalSettings: View {
 }
 
 /// Click, then press a key combination with at least one modifier.
-struct HotkeyRecorder: View {
+///
+/// An AppKit control: recording a shortcut needs the key's hardware code, and needs to get
+/// ⌘-combinations before the menu bar does, which a view that has the keyboard can and
+/// SwiftUI's key handling can't.
+struct HotkeyRecorder: NSViewRepresentable {
     @Binding var hotkey: Hotkey
-    @State private var recording = false
-    @State private var monitor: Any?
+    /// Recording began (true) or ended.
+    var onRecording: (Bool) -> Void = { _ in }
 
-    var body: some View {
-        Button {
-            recording ? stop() : start()
-        } label: {
-            Text(recording ? "Type a shortcut…" : hotkey.display)
-                .font(.system(.body, design: .rounded).weight(.medium))
-                .frame(minWidth: 120)
-        }
-        .buttonStyle(.glass)
-        .onDisappear { stop() }
+    func makeNSView(context: Context) -> HotkeyRecorderButton { HotkeyRecorderButton() }
+
+    func updateNSView(_ button: HotkeyRecorderButton, context: Context) {
+        button.hotkey = hotkey
+        button.onRecord = { hotkey = $0 }
+        button.onRecording = onRecording
+        button.isEnabled = context.environment.isEnabled
+        // Switched off while it was recording (the Quick Terminal was turned off): that ends it.
+        if !button.isEnabled { button.endRecording() }
     }
 
-    private func start() {
-        recording = true
-        (NSApp.delegate as? AppDelegate)?.quick?.suspendHotkey(true)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if event.keyCode == 0x35, mods.isEmpty { stop(); return nil } // Escape cancels
-            guard !mods.isEmpty else { NSSound.beep(); return nil }
-            hotkey = Hotkey(keyCode: UInt32(event.keyCode), modifiers: mods.rawValue)
-            stop()
-            return nil
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView button: HotkeyRecorderButton, context: Context) -> CGSize? {
+        let fitting = button.fittingSize
+        return CGSize(width: max(120, fitting.width), height: fitting.height)
+    }
+}
+
+/// The button behind `HotkeyRecorder`. A click gives it the keyboard and starts recording;
+/// the next combination is the new hotkey. Escape, a second click, or the keyboard going
+/// elsewhere ends the recording without one.
+final class HotkeyRecorderButton: NSButton {
+    var hotkey = Hotkey.default { didSet { showTitle() } }
+    var onRecord: (Hotkey) -> Void = { _ in }
+    var onRecording: (Bool) -> Void = { _ in }
+
+    private(set) var isRecording = false {
+        didSet {
+            guard isRecording != oldValue else { return }
+            showTitle()
+            onRecording(isRecording)
         }
     }
 
-    private func stop() {
-        recording = false
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-        (NSApp.delegate as? AppDelegate)?.quick?.suspendHotkey(false)
+    init() {
+        super.init(frame: .zero)
+        bezelStyle = .glass
+        let body = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        font = body.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: body.pointSize) } ?? body
+        target = self
+        action = #selector(toggleRecording)
+        showTitle()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("HotkeyRecorderButton is made in code") }
+
+    private func showTitle() {
+        title = isRecording ? "Type a shortcut…" : hotkey.display
+    }
+
+    override var acceptsFirstResponder: Bool { isEnabled }
+
+    @objc private func toggleRecording() {
+        if isRecording {
+            isRecording = false
+        } else if window?.makeFirstResponder(self) == true {
+            isRecording = true
+        }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        isRecording = false
+        return super.resignFirstResponder()
+    }
+
+    /// Taken out of its window, or the window loses the keyboard (it was closed, or another
+    /// one was clicked): the recording is over.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        endRecording()
+        if let window {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
+        }
+        if let newWindow {
+            NotificationCenter.default.addObserver(self, selector: #selector(endRecording),
+                                                   name: NSWindow.didResignKeyNotification, object: newWindow)
+        }
+    }
+
+    @objc func endRecording() {
+        isRecording = false
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if isRecording, !Self.isLeftToTheApp(event) { record(event) } else { super.keyDown(with: event) }
+    }
+
+    /// ⌘-combinations come this way first, before the menu bar looks at them.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isRecording, event.type == .keyDown, window?.firstResponder === self, !Self.isLeftToTheApp(event) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        record(event)
+        return true
+    }
+
+    /// ⌘W and ⌘Q are never taken as the hotkey: they go on to the menu bar, and close the
+    /// window or quit as always. (A hotkey works in every app; these two are needed in all of them.)
+    static func isLeftToTheApp(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        return modifiers == .command && ["w", "q"].contains(event.charactersIgnoringModifiers?.lowercased())
+    }
+
+    private func record(_ event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if event.keyCode == UInt16(kVK_Escape), modifiers.isEmpty {
+            isRecording = false
+        } else if modifiers.isEmpty {
+            NSSound.beep()
+        } else {
+            onRecord(Hotkey(keyCode: UInt32(event.keyCode), modifiers: modifiers.rawValue))
+            isRecording = false
+        }
     }
 }
 
@@ -115,6 +214,8 @@ struct HotkeyRecorder: View {
 struct PluginsSettings: View {
     @State private var registry = PluginRegistry.shared
     @State private var catalog = PluginCatalog.shared
+    /// Why the Plugins folder or the example couldn't be made, when that went wrong.
+    @State private var folderProblem: String?
 
     /// What the repository has that isn't installed.
     private var available: [PluginCatalog.Entry] {
@@ -167,6 +268,11 @@ struct PluginsSettings: View {
                         Spacer()
                         Button("Open Repository") { NSWorkspace.shared.open(PluginCatalog.repository) }
                     }
+                    if let folderProblem {
+                        Label(folderProblem, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }
@@ -176,15 +282,6 @@ struct PluginsSettings: View {
             registry.reload()
             catalog.refresh()
         }
-        #if DEBUG
-        // SWIFTTY_DEBUG_INSTALL=<id>: click Install for that plugin once the list is there.
-        .onChange(of: catalog.state) {
-            if let id = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_INSTALL"],
-               let entry = catalog.entries.first(where: { $0.id == id }), !catalog.isInstalled(entry) {
-                catalog.install(entry)
-            }
-        }
-        #endif
     }
 
     /// An installed plugin: switch it on and off; update or remove it.
@@ -241,18 +338,28 @@ struct PluginsSettings: View {
     }
 
     private func openFolder() {
-        try? FileManager.default.createDirectory(at: PluginRegistry.folder, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(PluginRegistry.folder)
+        do {
+            try FileManager.default.createDirectory(at: PluginRegistry.folder, withIntermediateDirectories: true)
+            folderProblem = nil
+            NSWorkspace.shared.open(PluginRegistry.folder)
+        } catch {
+            folderProblem = "The Plugins folder couldn't be made: \(error.localizedDescription)"
+        }
     }
 
     private func addExample() {
-        try? FileManager.default.createDirectory(at: PluginRegistry.folder, withIntermediateDirectories: true)
         let file = PluginRegistry.folder.appendingPathComponent("example.js")
-        if !FileManager.default.fileExists(atPath: file.path) {
-            try? Data(PluginRegistry.example.utf8).write(to: file)
+        do {
+            try FileManager.default.createDirectory(at: PluginRegistry.folder, withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: file.path) {
+                try Data(PluginRegistry.example.utf8).write(to: file)
+            }
+            folderProblem = nil
+            registry.reload()
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        } catch {
+            folderProblem = "The example couldn't be written: \(error.localizedDescription)"
         }
-        registry.reload()
-        NSWorkspace.shared.activateFileViewerSelecting([file])
     }
 }
 
@@ -279,11 +386,18 @@ struct HostsSettings: View {
                     }
                 }
             } footer: {
-                HStack(alignment: .top) {
-                    Text("Tabs on other machines connect over ssh; the first time, Swiftty asks whether to install its backend there. Hosts in ~/.ssh/config are listed automatically.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Add Host…") { adding = true }
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top) {
+                        Text("Tabs on other machines connect over ssh; the first time, Swiftty asks whether to install its backend there. Hosts in ~/.ssh/config are listed automatically.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Add Host…") { adding = true }
+                    }
+                    if let problem = app.settings.savedHostsProblem {
+                        Label(problem, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }
@@ -305,7 +419,7 @@ struct AboutView: View {
                 .frame(width: 128, height: 128)
                 .shadow(color: .black.opacity(0.2), radius: 12, y: 6)
             Text("Swiftty").font(.system(size: 28, weight: .bold, design: .rounded))
-            Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1")")
+            Text(ReleaseNotes.current.isEmpty ? "Development build" : "Version \(ReleaseNotes.current)")
                 .foregroundStyle(.secondary)
             Text("A native macOS terminal that is its own shell: a real prompt and command blocks, instead of a text UI.")
                 .multilineTextAlignment(.center)
@@ -325,18 +439,14 @@ struct AboutView: View {
 }
 
 struct UpdateSettings: View {
-    @State private var updater = Updater.shared
-    @State private var checks = Updater.shared.automaticallyChecks
-    @State private var downloads = Updater.shared.automaticallyDownloads
+    @Bindable private var updater = Updater.shared
 
     var body: some View {
-        Toggle("Check for updates automatically", isOn: $checks)
-            .onChange(of: checks) { updater.automaticallyChecks = checks }
-        Toggle("Download and install updates automatically", isOn: $downloads)
-            .onChange(of: downloads) { updater.automaticallyDownloads = downloads }
-            .disabled(!checks)
+        Toggle("Check for updates automatically", isOn: $updater.automaticallyChecks)
+        Toggle("Download and install updates automatically", isOn: $updater.automaticallyDownloads)
+            .disabled(!updater.automaticallyChecks)
         HStack {
-            Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
+            Text("Version \(ReleaseNotes.current)")
                 .foregroundStyle(.secondary)
             Spacer()
             Button("Check Now") { updater.checkForUpdates() }

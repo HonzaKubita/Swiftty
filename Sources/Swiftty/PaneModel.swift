@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import os
 import TerminalKit
 
 /// The command that is running now.
@@ -102,7 +103,8 @@ final class PaneModel {
     struct Offer: Equatable {
         var host: String
         var system: String
-        var bytes: Int
+        /// The backend's size; nil when the file couldn't be asked for it.
+        var bytes: Int?
     }
 
     enum Status: Equatable {
@@ -124,16 +126,40 @@ final class PaneModel {
         case terminal  // the whole grid, for full-screen programs
     }
 
+    /// Where the keyboard belongs in the pane.
+    enum FocusTarget: Equatable {
+        case document      // the file open in the editor or the viewer
+        case fileBrowser   // the file browser's list
+        case output        // a block's whole output
+        case variables     // the variables list's filter
+        case prompt
+        case terminal      // the running program
+        case none          // nothing in the pane takes typing (it is connecting, or its backend is gone)
+    }
+
+    /// The terminal's size, in cells and in the pixels a cell takes.
+    struct Grid: Equatable {
+        var columns: Int
+        var rows: Int
+        var cellWidth = 0
+        var cellHeight = 0
+
+        /// What a terminal is when nothing says otherwise: a tab has this until its view is
+        /// laid out, so it can connect and run commands before it has ever been shown.
+        static let standard = Grid(columns: 80, rows: 24)
+        /// The smallest grid a pane is given, however little room it has.
+        static let smallest = Grid(columns: 20, rows: 5)
+    }
+
     /// Called once when the tab should close (`exit`, or the ssh it was opened for ended).
     @ObservationIgnored var onExit: (() -> Void)?
 
     private(set) var status: Status = .starting {
         didSet {
-            #if DEBUG
-            if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_TRACE"] != nil, status != oldValue {
-                FileHandle.standardError.write(Data("STATUS \(status) remote=\(remote) \(Thread.callStackSymbols.dropFirst(1).prefix(4).map { $0.split(separator: " ").dropFirst(3).first.map(String.init) ?? "" })\n".utf8))
-            }
-            #endif
+            guard status != oldValue else { return }
+            Self.log.debug("status: \(String(describing: self.status), privacy: .public)")
+            // What a line would do depends on whether the backend is there to say.
+            prompt.refreshPlan()
         }
     }
     private(set) var shellState: ShellState = .prompt
@@ -144,11 +170,15 @@ final class PaneModel {
     private(set) var pills: [StatusPill] = []
     private(set) var blocks: [CommandBlock] = []
     private(set) var running: CommandRecord?
-    /// Rows the live block shows for the running command.
-    private(set) var liveRows = 1
+    /// Rows the live block shows for the running command: those it has written so far,
+    /// which its terminal knows. (It isn't a property the pane sets: whoever reads it is
+    /// told when the program has written, see `noteScreen`, and asks again.)
+    var liveRows: Int {
+        access(keyPath: \.liveRows)
+        return engine?.writtenRows ?? 1
+    }
     /// True once the backend runs on the other machine (not just ssh in a local tab).
     private(set) var isRemote = false
-    var promptText = ""
     /// ⇧⌘E: the environment list is showing.
     var showingEnvironment = false
     /// The block whose whole output is open in the output viewer.
@@ -161,8 +191,56 @@ final class PaneModel {
     var cwd: String { context.cwd }
     var usesNativePrompt: Bool { !isAlternateScreen }
     var displayMode: DisplayMode { usesNativePrompt ? .blocks : .terminal }
-    var runningCommand: CommandRecord? { running }
     var lastFinished: CommandBlock? { blocks.last }
+
+    /// The command line: its text, its completions, where ↑ has got to. The pane's own, so
+    /// they are the same whichever view shows them.
+    @ObservationIgnored private(set) lazy var prompt = PromptController(history: history, tab: PromptController.Tab(
+        plan: { [weak self] text, cycle in await self?.plan(text, cycle: cycle) ?? ShellPlan() },
+        submit: { [weak self] text, inShell, done in
+            guard let self else { done(false); return }
+            self.submit(text, inShell: inShell, done: done)
+        },
+        shell: { [weak self] in
+            self?.shell ?? ShellSnapshot(cwd: "/", home: NSHomeDirectory(), isLocal: true, lastExitCode: nil, environment: [:])
+        },
+        files: { [weak self] in self?.files ?? .local },
+        engine: { PluginRegistry.shared.engine },
+        clear: { [weak self] in self?.clearScreen() }))
+
+    /// What is on the command line. Setting it puts other text there (see `PromptController.setText`).
+    var promptText: String {
+        get { prompt.text }
+        set { prompt.setText(newValue) }
+    }
+
+    /// Return in the prompt, and Shell › Run in zsh (⌘Return, `inShell`): run what is on the
+    /// command line.
+    func submitPrompt(inShell: Bool = false) {
+        prompt.submit(inShell: inShell)
+    }
+
+    /// Where the keyboard belongs now. The views that can hold it read this (through the
+    /// window, see `WindowState.focusTarget(of:)`) and take it themselves when it is theirs.
+    var focusTarget: FocusTarget {
+        Self.focusTarget(fileOpen: session != nil, browsingFiles: browser != nil, viewingOutput: viewing != nil,
+                         showingVariables: showingEnvironment, isRunning: shellState == .running, status: status)
+    }
+
+    nonisolated static func focusTarget(fileOpen: Bool, browsingFiles: Bool, viewingOutput: Bool, showingVariables: Bool,
+                                        isRunning: Bool, status: Status) -> FocusTarget {
+        // What is open over the pane, topmost first (the order ⌘W closes them in).
+        if fileOpen { return .document }
+        if browsingFiles { return .fileBrowser }
+        if viewingOutput { return .output }
+        if showingVariables { return .variables }
+        // A running program has the keys: also the ssh that connects, which may ask for a password.
+        if isRunning { return .terminal }
+        switch status {
+        case .starting, .live: return .prompt
+        case .connecting, .offer, .failed: return .none
+        }
+    }
 
     /// The shell's state, as plugins see it.
     var shell: ShellSnapshot {
@@ -189,9 +267,12 @@ final class PaneModel {
     /// The backend the tab talks to now.
     @ObservationIgnored private var backend: BackendConnection?
     @ObservationIgnored private let startDirectory: String?
-    @ObservationIgnored private var grid: (columns: Int, rows: Int, cellWidth: Int, cellHeight: Int)?
-    @ObservationIgnored weak var promptView: NSView?
-    @ObservationIgnored private var appearanceObservation: NSKeyValueObservation?
+    @ObservationIgnored private let history: CommandHistory
+    @ObservationIgnored private(set) var grid = Grid.standard
+    /// Why the running command has no terminal, when one couldn't be made for it.
+    @ObservationIgnored private var engineProblem: String?
+    /// The backend being copied to the tab's machine, while it is.
+    @ObservationIgnored private var installing: Task<Void, Never>?
     /// The tab as plugins see it: what they may ask of its machine goes through the backend.
     @ObservationIgnored private let pluginTab = PluginTab()
     @ObservationIgnored private var startupFileObservation: NSObjectProtocol?
@@ -210,27 +291,31 @@ final class PaneModel {
 
     /// Horizontal space around output: list padding + card padding.
     static let outputInset: CGFloat = 26
+    /// The height kept clear of terminal rows in blocks mode: the list's padding and a live
+    /// block's own, around the rows.
+    static let liveBlockChrome: CGFloat = 40
+    /// The room above and below the grid of a full-screen program.
+    static let fullScreenInset: CGFloat = 10
 
-    /// - Parameter destination: what ssh is given to reach the tab's machine; nil for this Mac.
-    init(cwd: String? = nil, ssh destination: String? = nil, hostName: String = "") {
+    /// What happens in a pane, in Console.
+    private static let log = Logger.swiftty("pane")
+
+    /// - Parameters:
+    ///   - destination: what ssh is given to reach the tab's machine; nil for this Mac.
+    ///   - history: where the commands that are run are remembered.
+    init(cwd: String? = nil, ssh destination: String? = nil, hostName: String = "", history: CommandHistory = .shared) {
         startDirectory = cwd
+        self.history = history
         self.destination = destination
         self.hostName = hostName.isEmpty ? (destination ?? "") : hostName
         remote = destination == nil ? .none : .waiting
         terminalView = TerminalView()
         terminalView.terminalDelegate = self
-        // A program that just started shows its block a moment after it began: hand it the
-        // keyboard once its terminal is in the window, so typing goes to it (a REPL, a prompt).
-        terminalView.onWindowChange = { [weak self] in
-            guard let self, self.terminalView.window != nil, self.shellState == .running else { return }
-            DispatchQueue.main.async { self.updateFocus() }
-        }
         terminalView.sizesGridToBounds = false
-        terminalView.rowWindowProvider = { [weak self] frame in self?.liveWindow(for: frame) }
+        // The view is told the size the tab starts with, and tells the pixels a cell takes.
+        terminalView.setGrid(columns: grid.columns, rows: grid.rows)
+        terminalView.onAppearanceChange = { [weak self] in self?.applyTheme() }
         configureTerminalView()
-        appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
-            Task { @MainActor in self?.applyTheme() }
-        }
         // The startup file of a machine was saved: tabs there that sit at a prompt take it up.
         startupFileObservation = NotificationCenter.default.addObserver(forName: .startupFileChanged, object: nil, queue: .main) { [weak self] note in
             let machine = note.object as? String
@@ -260,7 +345,7 @@ final class PaneModel {
             },
             insert: { [weak self] text in
                 guard let self, self.shellState == .prompt else { return }
-                self.promptText += text
+                self.prompt.insert(text)
             },
             submit: { [weak self] line in
                 guard let self, self.status == .live, self.shellState == .prompt else { return false }
@@ -296,16 +381,19 @@ final class PaneModel {
 
     /// Open a tab on a backend and ask it to get ready. Its words reach `heard` with the connection they came from.
     private func connect(on link: BackendLink, cwd: String?, machine: String) -> BackendConnection {
-        let box = ConnectionBox()
+        let own = OwnConnection()
         let connection = BackendConnection(on: link) { [weak self] event in
-            if let self, let connection = box.connection { self.heard(event, from: connection) }
+            if let self, let connection = own.connection { self.heard(event, from: connection) }
         }
-        box.connection = connection
+        own.connection = connection
         connection.send(BackendRequest(op: "init", cwd: cwd, lang: Backend.language))
         return connection
     }
 
-    private final class ConnectionBox: @unchecked Sendable { weak var connection: BackendConnection? }
+    /// Lets a connection's listener say which connection it is the listener of (the
+    /// connection is made with its listener, so the listener can't be made knowing it).
+    /// Both are the main actor's.
+    @MainActor private final class OwnConnection { weak var connection: BackendConnection? }
 
     private func heard(_ event: BackendConnection.Event, from connection: BackendConnection) {
         if connection === remoteCandidate {
@@ -327,8 +415,16 @@ final class PaneModel {
             }
         case .closed(let said):
             backend = nil
+            // A program that was running goes with the backend: what it had printed stays.
+            if let record = running {
+                var block = endTerminal(of: record, exitCode: -1)
+                block.note = BlockNote(symbol: "bolt.horizontal", text: isRemote ? "The connection ended while this was running." : "Swiftty's backend stopped while this was running.", isError: true)
+                blocks.append(block)
+                engineProblem = nil
+            }
             running = nil
             shellState = .prompt
+            configureTerminalView()
             let what = isRemote ? "The connection to \(hostName) ended." : "Swiftty's backend stopped."
             status = .failed(said.isEmpty ? what : what + "\n" + said)
         }
@@ -344,6 +440,8 @@ final class PaneModel {
         guard next != context else { return }
         let before = context
         context = next
+        // Another folder can hold another `./script`, another PATH another program.
+        prompt.refreshPlan()
         guard pluginsKnow else { return }
         pluginTab.snapshot = shell
         if next.cwd != before.cwd { PluginRegistry.shared.emit(.directoryChanged(from: before.cwd), in: pluginTab) }
@@ -358,21 +456,15 @@ final class PaneModel {
             status = .live
             atPrompt()
         }
-        kick()
+        connectIfWaiting()
     }
 
-    /// Do what was waiting for the backend and the pane's size: connect, or the debug script.
-    private func kick() {
-        guard grid != nil, shellState == .prompt, backend != nil else { return }
-        if remote == .waiting, case .connecting = status, let destination {
-            remote = .detecting
-            detectOutput = Data()
-            execute(SSH.detectCommand(destination), shown: "ssh " + destination)
-            return
-        }
-        #if DEBUG
-        if status == .live { DebugAutorun.next(for: self) }
-        #endif
+    /// A tab for another machine, once this Mac's backend is up: run the ssh that connects.
+    private func connectIfWaiting() {
+        guard remote == .waiting, case .connecting = status, shellState == .prompt, backend != nil, let destination else { return }
+        remote = .detecting
+        detectOutput = Data()
+        execute(SSH.detectCommand(destination), shown: "ssh " + destination)
     }
 
     /// The tab is closing: end what runs in it.
@@ -386,6 +478,9 @@ final class PaneModel {
             PluginRegistry.shared.closed(pluginTab)
         }
         if let startupFileObservation { NotificationCenter.default.removeObserver(startupFileObservation) }
+        // (An upload under way is ended: its ssh is told to stop.)
+        installing?.cancel()
+        installing = nil
         backend?.close()
         remoteCandidate?.close()
         backend = nil
@@ -400,14 +495,16 @@ final class PaneModel {
         terminalView.refresh()
     }
 
+    /// The program wrote to its terminal: how the pane shows it follows (as a full screen
+    /// or as a block), and the block may have other rows to show.
     private func noteScreen() {
         guard let engine else { return }
         let alt = engine.isAlternateScreen
         if alt != isAlternateScreen {
             isAlternateScreen = alt
             configureTerminalView()
-            updateFocus()
         }
+        withMutation(keyPath: \.liveRows) {}
     }
 
     // MARK: Another machine
@@ -427,24 +524,23 @@ final class PaneModel {
             plainSSH()
             return
         }
-        let size = (try? FileManager.default.attributesOfItem(atPath: binary.path)[.size] as? Int) ?? 0
         if machine.has(binary) {
             startRemoteBackend()
         } else if !machine.installed.isEmpty {
             // It has the backend of another build: replace it (the user said yes once).
             install(binary, on: destination)
         } else {
-            status = .offer(Offer(host: hostName, system: machine.description, bytes: size))
-            updateFocus()
-            #if DEBUG
-            // SWIFTTY_DEBUG_OFFER=accept|decline: answer the question after a moment.
-            if let answer = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_OFFER"] {
-                Task { [weak self] in
-                    try? await Task.sleep(for: .seconds(3))
-                    if answer == "accept" { self?.acceptOffer() } else { self?.declineOffer() }
-                }
-            }
-            #endif
+            status = .offer(Offer(host: hostName, system: machine.description, bytes: Self.size(of: binary)))
+        }
+    }
+
+    /// How large a file is; nil (and said in Console) when it can't be asked.
+    private static func size(of file: URL) -> Int? {
+        do {
+            return try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        } catch {
+            log.error("The size of \(file.lastPathComponent, privacy: .public) couldn't be read: \(String(describing: error), privacy: .public)")
+            return nil
         }
     }
 
@@ -463,9 +559,12 @@ final class PaneModel {
 
     private func install(_ binary: URL, on destination: String) {
         status = .connecting("Installing Swiftty's backend on \(hostName)…")
-        Task { [weak self] in
+        installing?.cancel()
+        installing = Task { [weak self] in
             let problem = await SSH.install(binary, on: destination)
-            guard let self, self.backend != nil else { return }
+            // (Cancelled: the tab closed meanwhile, and there is nothing left to say it in.)
+            guard let self, !Task.isCancelled, self.backend != nil else { return }
+            self.installing = nil
             if let problem {
                 self.note("ssh " + destination, BlockNote(symbol: "exclamationmark.triangle",
                                                           text: "Couldn't install the backend: \(problem)", isError: true))
@@ -520,27 +619,27 @@ final class PaneModel {
 
     // MARK: Running commands
 
+    /// The terminal's size, as a request says it.
     private var size: BackendRequest {
-        BackendRequest(op: "", cols: grid?.columns, rows: grid?.rows,
-                       xpx: (grid?.columns ?? 0) * (grid?.cellWidth ?? 0), ypx: (grid?.rows ?? 0) * (grid?.cellHeight ?? 0))
+        BackendRequest(op: "", cols: grid.columns, rows: grid.rows,
+                       xpx: grid.columns * grid.cellWidth, ypx: grid.rows * grid.cellHeight)
     }
 
-    /// How a line would run. The answer may come after the text has changed again.
-    func plan(_ text: String, cycle: Bool = false, reply: @escaping @MainActor (ShellPlan) -> Void) {
-        guard status == .live, let backend, !text.trimmingCharacters(in: .whitespaces).isEmpty else {
-            reply(ShellPlan())
-            return
-        }
-        backend.request(BackendRequest(op: cycle ? "cycle" : "plan", text: text)) { reply($0?.plan ?? ShellPlan()) }
+    /// How a line would run.
+    /// - Parameter cycle: first move on to the next thing the command's name means (⌥Tab).
+    func plan(_ text: String, cycle: Bool = false) async -> ShellPlan {
+        guard status == .live, let backend, !text.trimmingCharacters(in: .whitespaces).isEmpty else { return ShellPlan() }
+        return await backend.ask(BackendRequest(op: cycle ? "cycle" : "plan", text: text))?.plan ?? ShellPlan()
     }
 
-    /// Run the prompt's text. `done` hears false when it stays in the prompt (the line
-    /// can't run as it is; the prompt says why).
-    /// - Parameter inShell: hand the whole line to the real shell, whatever it is (⌘Return).
-    func submit(_ text: String, inShell: Bool = false, fromPrompt: Bool = true, done: (@MainActor (Bool) -> Void)? = nil) {
+    /// Run a line. `done` hears false when it didn't run (it can't as it is; the prompt says why).
+    /// - Parameters:
+    ///   - inShell: hand the whole line to the real shell, whatever it is (⌘Return).
+    ///   - remembered: the line goes into the history, as one that was typed does.
+    func submit(_ text: String, inShell: Bool = false, remembered: Bool = true, done: (@MainActor (Bool) -> Void)? = nil) {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // While a file is open over the pane nothing runs: opening another would drop what was typed into it.
-        guard status == .live, shellState == .prompt, grid != nil, session == nil, browser == nil, let backend else { done?(false); return }
+        guard status == .live, shellState == .prompt, session == nil, browser == nil, let backend else { done?(false); return }
         guard !line.isEmpty else { done?(true); return }
         var request = size
         request.op = "run"
@@ -550,26 +649,26 @@ final class PaneModel {
             guard let self, let message else { done?(false); return }
             switch message.result {
             case "started":
-                if fromPrompt { self.accept(line) }
+                if remembered { self.history.add(line) }
                 self.began(CommandRecord(command: line, startedAt: Date(), viaShell: message.viaShell == true ? self.context.shellName : nil))
             case "note":
-                if fromPrompt { self.accept(line) }
+                if remembered { self.history.add(line) }
                 if let said = message.note { self.note(line, BlockNote(said)) }
             case "variables":
-                if fromPrompt { self.accept(line) }
+                if remembered { self.history.add(line) }
                 self.showingEnvironment = true
                 self.note(line, BlockNote(symbol: "list.bullet.rectangle", text: "\(self.context.environment.count) variables"))
             case "clear":
-                if fromPrompt { self.accept(line) }
+                if remembered { self.history.add(line) }
                 self.clearScreen()
-                self.commandEnded()
+                self.atPrompt()
             case "browse":
                 // The file browser opens over the pane, on the tab's folder.
-                if fromPrompt { self.accept(line) }
+                if remembered { self.history.add(line) }
                 if let path = message.path { self.browse(path) }
             case "edit", "view":
                 // Swiftty's own editor and viewer open over the pane.
-                if fromPrompt { self.accept(line) }
+                if remembered { self.history.add(line) }
                 guard let path = message.path else { break }
                 let shown = self.shell.abbreviated(path)
                 let viewing = message.result == "view"
@@ -579,7 +678,7 @@ final class PaneModel {
                                    size: message.size ?? 0, mode: .edit))
                 self.note(line, BlockNote(symbol: viewing ? "eye" : "square.and.pencil", text: shown))
             case "exit":
-                if fromPrompt { self.accept(line) }
+                if remembered { self.history.add(line) }
                 let onExit = self.onExit
                 self.onExit = nil
                 onExit?()
@@ -612,21 +711,16 @@ final class PaneModel {
         }
     }
 
-    private func accept(_ line: String) {
-        CommandHistory.shared.add(line)
-        promptText = ""
-    }
-
     /// A block for something that ran no program.
     private func note(_ line: String, _ note: BlockNote) {
         blocks.append(CommandBlock(id: UUID(), command: line, output: StyledText(),
                                    exitCode: note.isError ? 1 : 0, note: note))
-        commandEnded()
+        atPrompt()
     }
 
     /// A fresh terminal for a command, the size of the pane's grid.
-    private func makeEngine() -> TerminalEngine? {
-        guard let grid, let engine = try? TerminalEngine(columns: grid.columns, rows: grid.rows) else { return nil }
+    private func makeEngine() throws -> TerminalEngine {
+        let engine = try TerminalEngine(columns: grid.columns, rows: grid.rows)
         engine.resize(columns: grid.columns, rows: grid.rows, cellWidth: grid.cellWidth, cellHeight: grid.cellHeight)
         engine.onTitleChanged = { [weak self] t in self?.title = t }
         engine.onBell = { NSSound.beep() }
@@ -638,19 +732,26 @@ final class PaneModel {
 
     /// The backend started a program: it gets a terminal of its own.
     private func began(_ record: CommandRecord) {
-        engine = makeEngine()
+        do {
+            engine = try makeEngine()
+            engineProblem = nil
+        } catch {
+            // The program runs all the same, with nothing to show what it prints: its block says so.
+            engine = nil
+            engineProblem = String(describing: error)
+            Self.log.error("No terminal for \(record.command, privacy: .public): \(String(describing: error), privacy: .public)")
+        }
         terminalView.engine = engine
+        withMutation(keyPath: \.liveRows) {}
         running = record
-        liveRows = 1
         shellState = .running
         if pluginsKnow, remote == .none || remote == .switching { PluginRegistry.shared.emit(.commandStarted(command: record.command), in: pluginTab) }
         configureTerminalView()
-        updateFocus()
     }
 
-    /// The program ended: what its terminal holds becomes the block's text, and the terminal goes.
-    private func finished(code: Int32) {
-        guard let record = running else { return }
+    /// What the running program's terminal holds becomes a block's text, and the terminal
+    /// goes (with the full screen, if the program had it).
+    private func endTerminal(of record: CommandRecord, exitCode: Int32) -> CommandBlock {
         // A full-screen program that was killed never left its full screen: what it printed
         // before entering it is the output.
         if engine?.isAlternateScreen == true { engine?.write(Data("\u{1b}[?1049l".utf8)) }
@@ -661,25 +762,31 @@ final class PaneModel {
         terminalView.engine = nil
         title = ""
         isAlternateScreen = false
+        var block = CommandBlock(id: record.id, command: record.command, output: output, exitCode: exitCode,
+                                 duration: Date().timeIntervalSince(record.startedAt), viaShell: record.viaShell)
+        block.lostStart = lostStart
+        return block
+    }
+
+    /// The program ended: its terminal becomes a block.
+    private func finished(code: Int32) {
+        guard let record = running else { return }
+        var block = endTerminal(of: record, exitCode: code)
 
         let phase = remote
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_TRACE"] != nil {
-            FileHandle.standardError.write(Data("FINISHED \(record.command) code=\(code) phase=\(phase) lines=\(output.plainText.split(separator: "\n", omittingEmptySubsequences: false).count) output=\(output.plainText.prefix(60))\n".utf8))
-        }
-        #endif
+        Self.log.debug("finished: code \(code), \(block.output.lineCount) lines, while \(String(describing: phase), privacy: .public)")
         // Connecting quietly leaves no block behind; only a failed attempt shows what ssh said.
         if !(phase == .detecting && code == 0) {
-            var block = CommandBlock(id: record.id, command: record.command, output: output, exitCode: code,
-                                     duration: Date().timeIntervalSince(record.startedAt), viaShell: record.viaShell)
-            block.lostStart = lostStart
+            if let engineProblem {
+                block.note = BlockNote(symbol: "exclamationmark.triangle", text: "Swiftty couldn't make a terminal for this command, so what it printed isn't shown (\(engineProblem)).",
+                                       isError: true)
+            }
             blocks.append(block)
         }
+        engineProblem = nil
         running = nil
         shellState = .prompt
         configureTerminalView()
-        terminalView.refresh()
-        updateFocus()
         if pluginsKnow, phase == .none || phase == .switching {
             pluginTab.snapshot = shell
             PluginRegistry.shared.emit(.commandFinished(command: record.command, exitCode: Int(code),
@@ -696,15 +803,8 @@ final class PaneModel {
                 onExit()
             }
         default:
-            commandEnded()
+            atPrompt()
         }
-    }
-
-    private func commandEnded() {
-        atPrompt()
-        #if DEBUG
-        if status == .live { DebugAutorun.next(for: self) }
-        #endif
     }
 
     /// The tab waits for a command: tell the plugins, which look at it as it is now (its
@@ -724,7 +824,7 @@ final class PaneModel {
     /// line runs as if typed, without touching what is in the command line or its history.
     func run(pill: StatusPill) {
         guard let line = pill.run, !line.isEmpty else { return }
-        submit(line, fromPrompt: false)
+        submit(line, remembered: false)
     }
 
     /// Open the file browser on a folder of the tab's machine.
@@ -751,10 +851,8 @@ final class PaneModel {
                 if browser.folder != browser.start {
                     self.note("browse", BlockNote(symbol: "folder", text: self.shell.abbreviated(browser.folder)))
                 }
-                DispatchQueue.main.async { self.focus() }
             },
             home: context.home, isRemote: isRemote, machineName: isRemote ? hostName : "This Mac"))
-        browser?.focus()
     }
 
     /// Open a file in the editor or the viewer, over the pane.
@@ -764,12 +862,12 @@ final class PaneModel {
                 guard let self else { return "The tab is gone" }
                 return await self.write(text, to: path)
             },
-            localFile: { [weak self] document, progress in await self?.localFile(for: document, progress: progress) },
-            discardCopy: { [weak self] in self?.discardCopy(of: $0) },
-            close: { [weak self] in
-                self?.session = nil
-                DispatchQueue.main.async { self?.focus() }
+            localFile: { [weak self] document, progress in
+                guard let self else { throw CopyFailure(why: "The tab is gone.") }
+                return try await self.localFile(for: document, progress: progress)
             },
+            discardCopy: { [weak self] in self?.discardCopy(of: $0) },
+            close: { [weak self] in self?.session = nil },
             isRemote: isRemote, machineName: machineName))
     }
 
@@ -781,17 +879,29 @@ final class PaneModel {
         return reply.result == "written" ? nil : (reply.note?.text ?? "Couldn't save the file")
     }
 
+    /// Why a server's file couldn't be brought over for the viewer.
+    struct CopyFailure: LocalizedError {
+        var why: String
+        var errorDescription: String? { why }
+    }
+
     /// Where the viewer can read a file from: the file itself for a tab on this Mac; for a
-    /// tab on a server, a copy brought over piece by piece (nil when that didn't work).
-    func localFile(for document: OpenDocument, progress: @escaping @MainActor (Double) -> Void) async -> URL? {
+    /// tab on a server, a copy brought over piece by piece. Throws a `CopyFailure` that says
+    /// why when that didn't work (and `CancellationError` when it was called off).
+    func localFile(for document: OpenDocument, progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
         guard isRemote else { return URL(fileURLWithPath: document.path) }
-        guard let backend else { return nil }
+        guard let backend else { throw CopyFailure(why: "The connection to \(hostName) is gone.") }
         let folder = Self.copies.appendingPathComponent(document.id.uuidString, isDirectory: true)
         let copy = folder.appendingPathComponent(document.name)
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: copy.path, contents: nil)
-            let file = try FileHandle(forWritingTo: copy)
+            let file: FileHandle
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                FileManager.default.createFile(atPath: copy.path, contents: nil)
+                file = try FileHandle(forWritingTo: copy)
+            } catch {
+                throw CopyFailure(why: "There is nowhere on this Mac to put the copy: \(error.localizedDescription)")
+            }
             defer { try? file.close() }
             // Several pieces are asked for at once, so the connection never waits for the
             // next question; they are written in their order.
@@ -811,9 +921,16 @@ final class PaneModel {
                     return answers
                 }
                 for reply in replies {
-                    guard let reply, reply.result == "bytes", let bytes = reply.bytes else { throw CancellationError() }
+                    guard let reply else { throw CopyFailure(why: "The connection to \(hostName) ended while the file was coming over.") }
+                    guard reply.result == "bytes", let bytes = reply.bytes else {
+                        throw CopyFailure(why: reply.note?.text ?? "\(hostName) didn't hand the file over.")
+                    }
                     if bytes.isEmpty { break fetching }
-                    try file.write(contentsOf: bytes)
+                    do {
+                        try file.write(contentsOf: bytes)
+                    } catch {
+                        throw CopyFailure(why: "The copy couldn't be written on this Mac: \(error.localizedDescription)")
+                    }
                     offset += Int64(bytes.count)
                     // A short piece is the file's last.
                     if Int64(bytes.count) < piece { break fetching }
@@ -823,8 +940,13 @@ final class PaneModel {
             progress(1)
             return copy
         } catch {
-            try? FileManager.default.removeItem(at: folder)
-            return nil
+            // Nothing half brought over is left behind.
+            do {
+                try FileManager.default.removeItem(at: folder)
+            } catch {
+                Self.log.error("A copy that wasn't finished couldn't be removed: \(String(describing: error), privacy: .public)")
+            }
+            throw error
         }
     }
 
@@ -865,60 +987,34 @@ final class PaneModel {
             terminalView.backgroundOverride = .clear
             terminalView.forwardsScrolling = true
         } else {
-            terminalView.contentInsets = NSEdgeInsets(top: 10, left: Self.outputInset, bottom: 10, right: Self.outputInset)
+            terminalView.contentInsets = NSEdgeInsets(top: Self.fullScreenInset, left: Self.outputInset,
+                                                      bottom: Self.fullScreenInset, right: Self.outputInset)
             terminalView.backgroundOverride = .textBackgroundColor
             terminalView.forwardsScrolling = false
         }
-        terminalView.showsCursor = shellState != .prompt || isAlternateScreen
+        // The cursor is the running program's: there is none to show at the prompt.
+        terminalView.showsCursor = shellState == .running || isAlternateScreen
+        // A live block shows the rows the command has written so far, and grows with its
+        // output instead of being a screenful of blank rows.
+        terminalView.showsWrittenRowsOnly = displayMode == .blocks
         terminalView.refresh()
     }
 
-    /// The rows of the running command's terminal that it has written so far: the live
-    /// block grows with the output instead of showing a screenful of blank rows.
-    private func liveWindow(for frame: TerminalFrame) -> Range<Int>? {
-        guard displayMode == .blocks else { return nil }
-        let cursorIndex = frame.cursor.y - frame.firstRow
-        guard cursorIndex >= 0, cursorIndex < frame.cells.count else { return nil }
-        var last = frame.cursor.y
-        // Leave out a blank cursor row at the end, unless it's all there is.
-        if last > 0, frame.cells[cursorIndex].allSatisfy(\.isBlank) { last -= 1 }
-        let count = max(1, last + 1)
-        if count != liveRows {
-            DispatchQueue.main.async { [weak self] in self?.liveRows = count }
-        }
-        return 0..<count
+    /// The grid that fits in the room a pane has for its terminal (the room above the
+    /// prompt bar in blocks mode, the whole pane for a full-screen program), given the
+    /// size of a cell. Nil when there is nothing to go by yet.
+    static func grid(fitting viewport: CGSize, cell: CGSize, mode: DisplayMode) -> (columns: Int, rows: Int)? {
+        guard cell.width > 0, cell.height > 0, viewport.width > 0, viewport.height > 0 else { return nil }
+        let columns = Int((viewport.width - outputInset * 2) / cell.width)
+        let chrome = mode == .blocks ? liveBlockChrome : fullScreenInset * 2
+        let rows = Int((viewport.height - chrome) / cell.height)
+        return (max(columns, Grid.smallest.columns), max(rows, Grid.smallest.rows))
     }
 
-    /// Size the terminal grid from the pane's size.
-    func layout(size: CGSize, promptHeight: CGFloat) {
-        let cell = terminalView.cellSize
-        guard cell.width > 0, cell.height > 0, size.width > 0 else { return }
-        let cols = Int((size.width - Self.outputInset * 2) / cell.width)
-        let reserve = usesNativePrompt ? promptHeight + 20 : 0
-        let rows = Int((size.height - reserve - 20) / cell.height)
-        terminalView.setGrid(columns: max(cols, 20), rows: max(rows, 5))
-    }
-
-    /// Put keyboard focus where typing should go.
-    func updateFocus() {
-        terminalView.showsCursor = !(shellState == .prompt && !isAlternateScreen)
-        guard let window = terminalView.window ?? promptView?.window else { return }
-        let responder = window.firstResponder
-        let ownsFocus = responder === terminalView || (promptView != nil && responder === promptView)
-        guard ownsFocus || responder === window else { return }
-        focus()
-    }
-
-    func focus() {
-        // The editor or the Markdown viewer is open over the pane: the keys are its.
-        guard session == nil else { return }
-        // The file browser is open: the keys are its list's.
-        if let browser { browser.focus(); return }
-        if usesNativePrompt && shellState == .prompt && status == .live, let promptView, let window = promptView.window {
-            window.makeFirstResponder(promptView)
-        } else if let window = terminalView.window {
-            window.makeFirstResponder(terminalView)
-        }
+    /// The pane's view was laid out: size the terminal grid from the room it has.
+    func layout(viewport: CGSize) {
+        guard let fitting = Self.grid(fitting: viewport, cell: terminalView.cellSize, mode: displayMode) else { return }
+        terminalView.setGrid(columns: fitting.columns, rows: fitting.rows)
     }
 
     // MARK: Commands
@@ -952,7 +1048,8 @@ final class PaneModel {
     }
 
     private func applyTheme(to engine: TerminalEngine) {
-        let dark = NSApp.effectiveAppearance.isDark
+        // (The view's appearance is the app's until it is in a window, and its window's after.)
+        let dark = terminalView.effectiveAppearance.isDark
         engine.setDefaultColors(
             foreground: RGB(hex: TerminalTheme.foreground(dark: dark)),
             background: RGB(hex: TerminalTheme.background(dark: dark)),
@@ -967,11 +1064,6 @@ final class PaneModel {
 
 extension PaneModel: TerminalViewDelegate {
     func terminalView(_ view: TerminalView, send data: Data) {
-        // While the install question is up, Return and Escape answer it.
-        if case .offer = status {
-            if data == Data([0x0D]) { acceptOffer() } else if data == Data([0x1B]) { declineOffer() }
-            return
-        }
         if shellState == .running { backend?.type(data) }
     }
 
@@ -980,14 +1072,15 @@ extension PaneModel: TerminalViewDelegate {
     }
 
     func terminalView(_ view: TerminalView, didResizeTo columns: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
-        grid = (columns, rows, cellWidth, cellHeight)
+        grid = Grid(columns: columns, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight)
         engine?.resize(columns: columns, rows: rows, cellWidth: cellWidth, cellHeight: cellHeight)
         if shellState == .running {
             var request = size
             request.op = "resize"
             backend?.send(request)
         }
-        kick()
+        // (The rows may hold other lines now.)
+        withMutation(keyPath: \.liveRows) {}
         terminalView.refresh()
     }
 
@@ -1003,47 +1096,3 @@ extension RGB {
         self.init(r: UInt8(v >> 16 & 0xff), g: UInt8(v >> 8 & 0xff), b: UInt8(v & 0xff))
     }
 }
-
-#if DEBUG
-/// Debug aid: SWIFTTY_AUTORUN="cmd1;;cmd2" runs commands through the prompt's
-/// submit path in the first pane that is ready.
-@MainActor
-enum DebugAutorun {
-    static var queue: [String]? = ProcessInfo.processInfo.environment["SWIFTTY_AUTORUN"]?
-        .components(separatedBy: ";;").filter { !$0.isEmpty }
-    static weak var owner: PaneModel?
-    static var busy = false
-
-    static func next(for pane: PaneModel) {
-        guard var q = queue, !q.isEmpty, !busy else { return }
-        if owner == nil { owner = pane }
-        guard owner === pane, pane.shellState == .prompt else { return }
-        busy = true
-        pane.terminalView.window?.makeKeyAndOrderFront(nil)
-        let cmd = q.removeFirst()
-        queue = q
-        // "view!" opens the last block's whole output, as Show All does.
-        if cmd == "view!" {
-            pane.viewing = pane.lastFinished
-            busy = false
-            return
-        }
-        Task {
-            try? await Task.sleep(for: .milliseconds(400))
-            // "zsh!line" runs the line in the shell, as ⌘Return does; "cycle!line" presses ⌥Tab on it first.
-            let inShell = cmd.hasPrefix("zsh!")
-            let cycle = cmd.hasPrefix("cycle!")
-            let line = inShell ? String(cmd.dropFirst(4)) : cycle ? String(cmd.dropFirst(6)) : cmd
-            let run = {
-                pane.submit(line, inShell: inShell) { accepted in
-                    busy = false
-                    // Refused (no such program): leave it in the prompt, as typing it would.
-                    if !accepted { pane.promptText = line }
-                    if pane.shellState == .prompt { next(for: pane) }
-                }
-            }
-            if cycle { pane.plan(line, cycle: true) { _ in run() } } else { run() }
-        }
-    }
-}
-#endif

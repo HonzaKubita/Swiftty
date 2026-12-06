@@ -188,9 +188,8 @@ bring your zsh or bash setup over: Swiftty starts that shell once, when you ask,
 (folders added to the `PATH`, variables, aliases) as lines you can read before saving.
 
 Some things a shell does are not there yet: shell functions (`nvm`, `conda activate`) are not known, there is no
-<kbd>⌃</kbd> <kbd>Z</kbd> and no background jobs outside a zsh line, a zsh line that ends in `exit` does not hand
-its changes back, and a script without a `#!` line is not guessed to be a shell script (start it with
-`sh script`).
+<kbd>⌃</kbd> <kbd>Z</kbd> and no background jobs outside a zsh line, and a script without a `#!` line is not
+guessed to be a shell script (start it with `sh script`).
 
 ### Other machines
 

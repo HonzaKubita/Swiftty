@@ -2,37 +2,110 @@ import AppKit
 import SwiftUI
 import TerminalKit
 
-/// Hosts the pane's TerminalView (created once, owned by the pane).
-struct TerminalHost: NSViewRepresentable {
-    let pane: PaneModel
-    func makeNSView(context: Context) -> TerminalView { pane.terminalView }
-    func updateNSView(_ nsView: TerminalView, context: Context) {}
+extension EnvironmentValues {
+    /// Where the keyboard belongs in the pane a view is part of. Nowhere (`.none`) outside a
+    /// pane, in a pane that isn't its window's selected tab, and while something of the
+    /// window's own has it (the host picker, a tab's name being edited).
+    @Entry var keyboardTarget: PaneModel.FocusTarget = .none
 }
 
-/// One terminal pane: native command blocks (or the full terminal), plus the floating prompt.
+extension WindowState {
+    /// Where the keyboard belongs for one of the window's panes: where the pane says, while
+    /// it is the selected tab's and nothing of the window's own has the keyboard.
+    func focusTarget(of pane: PaneModel) -> PaneModel.FocusTarget {
+        guard selectedTab?.pane === pane, !pickingHost, !editingTabName else { return .none }
+        return pane.focusTarget
+    }
+}
+
+extension NSView {
+    /// Take the keyboard. The views of a pane that can hold it (the prompt, the terminal,
+    /// what is open over the pane) each know from `keyboardTarget` whether it is theirs, and
+    /// take it at two moments: when it becomes theirs while they are in the window, and when
+    /// they come into the window while it is theirs. Nothing hands it to them, and nothing
+    /// else decides: what else in the window may have the keys (a tab's name being edited)
+    /// is part of `keyboardTarget`, so a view whose turn it is takes them.
+    func takeKeyboard() {
+        window?.makeFirstResponder(self)
+    }
+}
+
+/// Shows the pane's terminal. The terminal view is the pane's own (one for the tab, whatever
+/// runs in it); whichever host is on screen holds it, and gives it the keyboard when the
+/// keyboard is the running program's.
+struct TerminalHost: NSViewRepresentable {
+    let pane: PaneModel
+    /// The rows to be as tall as (the live block shows what the program has written so
+    /// far); nil to take the room that is offered (a full-screen program).
+    var rows: Int?
+    @Environment(\.keyboardTarget) private var keyboardTarget
+
+    final class Container: NSView {
+        var isKeyboardTarget = false { didSet { if isKeyboardTarget, !oldValue { giveKeyboard() } } }
+
+        /// Hold the terminal view (taking it from the host that showed it before).
+        func hold(_ terminal: TerminalView) {
+            guard terminal.superview !== self else { return }
+            terminal.frame = bounds
+            terminal.autoresizingMask = [.width, .height]
+            addSubview(terminal)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if isKeyboardTarget { giveKeyboard() }
+        }
+
+        private func giveKeyboard() {
+            subviews.first?.takeKeyboard()
+        }
+    }
+
+    func makeNSView(context: Context) -> Container {
+        let container = Container()
+        container.hold(pane.terminalView)
+        return container
+    }
+
+    func updateNSView(_ container: Container, context: Context) {
+        container.isKeyboardTarget = keyboardTarget == .terminal
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView container: Container, context: Context) -> CGSize? {
+        guard let rows, let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width: width, height: CGFloat(rows) * pane.terminalView.cellSize.height)
+    }
+}
+
+/// One terminal pane: native command blocks (or the full terminal), with the prompt below.
+///
+/// The prompt bar is the pane's bottom safe-area inset: SwiftUI then keeps the list's content
+/// and its scroll bar clear of the bar by itself, and nothing here measures the bar.
 struct PaneView: View {
     let pane: PaneModel
-    let isFocused: Bool
-    @Environment(AppModel.self) private var app
-    @State private var controller: PromptController?
-    @State private var barHeight: CGFloat = 70
-    @State private var size: CGSize = .zero
+    /// The window (or the Quick Terminal) the pane is shown in.
+    let window: WindowState
 
     var body: some View {
-        ZStack(alignment: .bottom) {
+        Group {
             switch pane.displayMode {
             case .blocks:
-                BlockList(pane: pane, bottomInset: barHeight + BlockList.spacing)
+                BlockList(pane: pane)
             case .terminal:
                 TerminalHost(pane: pane)
             }
-
+        }
+        // What is left for the list or the terminal, above the bar: the grid is sized from it.
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { pane.layout(viewport: $0) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // (The room between the newest block and the bar is the bar's own, so there is
+            // none when a full-screen program has the pane and there is no bar.)
             if pane.status != .live && pane.status != .starting {
                 ConnectionBar(pane: pane)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
-            } else if pane.usesNativePrompt, let controller {
-                PromptBar(pane: pane, controller: controller)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+                    .padding(.top, BlockList.spacing)
+            } else if pane.usesNativePrompt {
+                PromptBar(pane: pane, controller: pane.prompt)
+                    .padding(.top, BlockList.spacing)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -42,28 +115,14 @@ struct PaneView: View {
         .documentViewer(pane)
         .background(Color(nsColor: .textBackgroundColor))
         .animation(.spring(duration: 0.35, bounce: 0.15), value: pane.usesNativePrompt)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0; relayout() }
-        .onChange(of: barHeight) { relayout() }
-        .onChange(of: pane.usesNativePrompt) { relayout() }
-        .onAppear {
-            if controller == nil {
-                controller = PromptController(pane: pane, history: app.history)
-            }
-            relayout()
-            if isFocused { DispatchQueue.main.async { pane.focus() } }
-        }
-    }
-
-    private func relayout() {
-        pane.layout(size: size, promptHeight: barHeight)
+        // Each view that can hold the keyboard reads this, and takes it when it is its own.
+        .environment(\.keyboardTarget, window.focusTarget(of: pane))
     }
 }
 
 /// Finished commands as native cards in a native scroll view, then the running command.
 struct BlockList: View {
     let pane: PaneModel
-    let bottomInset: CGFloat
-    @State private var position = ScrollPosition(edge: .bottom)
 
     /// Space between blocks, and between the newest block and the prompt.
     static let spacing: CGFloat = 10
@@ -83,60 +142,13 @@ struct BlockList: View {
             .padding(.horizontal, 12)
             .padding(.top, 12)
             .animation(.snappy(duration: 0.25), value: pane.blocks.map(\.id))
-            .background(OverlayScrollers())
         }
-        .scrollIndicators(.automatic)
+        // No scroll bar. With a mouse plugged in (or "Show scroll bars: Always") the system's
+        // bar takes a lane of its own the moment the list overflows, and every block gets
+        // narrower then; SwiftUI has no setting for a bar that floats over the content.
+        .scrollIndicators(.never)
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
-        .contentMargins(.bottom, bottomInset, for: .scrollContent)
-        // The scroll bar ends where the prompt begins.
-        .contentMargins(.bottom, bottomInset, for: .scrollIndicators)
-        .scrollPosition($position)
-        .onChange(of: pane.blocks.last?.id) {
-            // A command ended: its live rows gave way to a card of another height, and the
-            // list does not always follow that to its end by itself. Once now, and once
-            // more when the card has settled at its real height.
-            position.scrollTo(edge: .bottom)
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(300))
-                position.scrollTo(edge: .bottom)
-            }
-        }
-    }
-}
-
-/// Makes the scroll view around it draw its scroll bar over the content, whatever the
-/// system setting. A scroll bar that takes room of its own ("Show scroll bars: Always", or
-/// a mouse plugged in) appears when the blocks first outgrow the window and goes when they
-/// are cleared, and every time the blocks would get narrower or wider. The prompt below
-/// the list has a fixed width, so the two only stay in line if the list's width can't change.
-private struct OverlayScrollers: NSViewRepresentable {
-    func makeNSView(context: Context) -> Marker { Marker() }
-    func updateNSView(_ view: Marker, context: Context) { view.apply() }
-
-    final class Marker: NSView {
-        private var observing = false
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            apply()
-            if window != nil, !observing {
-                // The scroll view takes the system's style again when the setting changes
-                // (or a mouse is plugged in): put ours back once it has.
-                observing = true
-                NotificationCenter.default.addObserver(self, selector: #selector(styleChanged),
-                                                       name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
-            }
-        }
-
-        @objc private func styleChanged() {
-            DispatchQueue.main.async { [weak self] in self?.apply() }
-        }
-
-        func apply() {
-            guard let scrollView = enclosingScrollView, scrollView.scrollerStyle != .overlay else { return }
-            scrollView.scrollerStyle = .overlay
-        }
     }
 }
 
@@ -232,8 +244,7 @@ struct LiveBlockCard: View {
                 if let shell = record.viaShell { ShellBadge(name: shell) }
                 ProgressView().controlSize(.mini)
             }
-            TerminalHost(pane: pane)
-                .frame(height: CGFloat(pane.liveRows) * pane.terminalView.cellSize.height)
+            TerminalHost(pane: pane, rows: pane.liveRows)
                 .animation(nil, value: pane.liveRows)
         }
         .modifier(BlockCardStyle())
@@ -285,61 +296,78 @@ struct BlockBadge: View {
     }
 }
 
+/// Where the prompt's first line starts: the chevron sits on it, whatever is above it.
+private extension VerticalAlignment {
+    private enum CommandLine: AlignmentID {
+        static func defaultValue(in context: ViewDimensions) -> CGFloat { context[.top] }
+    }
+    static let commandLine = VerticalAlignment(CommandLine.self)
+}
+
+/// Where the prompt's text field is in the bar, for the completion list to start at the caret.
+private struct PromptFieldBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
 /// The floating glass prompt: context chips over a native text field.
 struct PromptBar: View {
     let pane: PaneModel
-    @Bindable var controller: PromptController
-    @State private var barWidth: CGFloat = 600
+    let controller: PromptController
 
     /// How the bar makes room for the argument hints.
-    static let hintAnimation: Animation = {
-        #if DEBUG
-        // SWIFTTY_DEBUG_SLOW: slow enough to capture frame by frame.
-        if ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_SLOW"] != nil { return .linear(duration: 3) }
-        #endif
-        return .snappy(duration: 0.18)
-    }()
+    static let hintAnimation = Animation.snappy(duration: 0.18)
 
     /// Space between the bar's rows.
     static let rowSpacing: CGFloat = 8
-
-    /// Where the text field starts inside the bar: padding + chevron + spacing.
-    static let fieldInset: CGFloat = 14 + 11 + 8
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ContextChips(pane: pane)
                 .padding(.bottom, Self.rowSpacing)
-            if let running = pane.runningCommand, pane.shellState == .running {
+            if let running = pane.running, pane.shellState == .running {
                 RunningRow(pane: pane, command: running)
             } else {
-                // Above the command line, so the line itself never moves when hints come and
-                // go: the bar grows upward.
-                HintSlot(help: controller.argumentHelp)
-                    .padding(.leading, Self.fieldInset - 14)
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .commandLine, spacing: 8) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.tint)
-                        .frame(height: 19)
-                    PromptField(pane: pane, controller: controller)
-                    PromptHint(pane: pane, plan: controller.plan)
+                        .frame(height: PromptTextView.lineHeight)
+                    VStack(alignment: .leading, spacing: 0) {
+                        // Above the command line, so the line itself never moves when hints
+                        // come and go: the bar grows upward.
+                        HintSlot(help: controller.argumentHelp)
+                        HStack(alignment: .top, spacing: 8) {
+                            PromptField(controller: controller)
+                                .anchorPreference(key: PromptFieldBounds.self, value: .bounds) { $0 }
+                            PromptHint(pane: pane, plan: controller.plan)
+                        }
+                        .alignmentGuide(.commandLine) { $0[.top] }
+                    }
                 }
             }
         }
-        .onChange(of: pane.context) { controller.refreshPlan() }
-        .onChange(of: pane.status) { controller.refreshPlan() }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
-        .overlay(alignment: .topLeading) {
-            if controller.isShowingCompletions {
-                // Above the bar, starting at the caret, kept inside the bar's width.
-                let x = min(max(0, Self.fieldInset + controller.caretX - 14), max(0, barWidth - CompletionList.width))
-                CompletionList(controller: controller)
-                    .offset(x: x, y: -CompletionList.height(for: controller.items.count) - 8)
-                    .transition(.scale(scale: 0.96, anchor: .bottomLeading).combined(with: .opacity))
+        .overlayPreferenceValue(PromptFieldBounds.self) { field in
+            GeometryReader { bar in
+                if controller.isShowingCompletions, let field {
+                    // Above the bar, starting at the caret, kept inside the bar's width.
+                    let wanted = bar[field].minX + controller.caretX - CompletionList.lead
+                    let x = min(max(0, wanted), max(0, bar.size.width - CompletionList.width))
+                    let gap = CompletionList.gap
+                    // (Laid over the bar's own area, so the list takes no room of its own:
+                    // its bottom edge is put a little above the bar's top one.)
+                    Color.clear.overlay(alignment: .topLeading) {
+                        CompletionList(controller: controller)
+                            .alignmentGuide(.leading) { _ in -x }
+                            .alignmentGuide(.top) { $0[.bottom] + gap }
+                            .transition(.scale(scale: 0.96, anchor: .bottomLeading).combined(with: .opacity))
+                    }
+                }
             }
         }
         .animation(.snappy(duration: 0.2), value: controller.isShowingCompletions)
@@ -422,21 +450,19 @@ extension StatusPill.Tint {
 /// above the command line, so it is uncovered in place instead of sliding across the line.
 struct HintSlot: View {
     let help: CompletionEngine.ArgumentHelp?
-    /// The last hint, kept so it can fade out as the slot closes.
-    @State private var last: CompletionEngine.ArgumentHelp?
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            if let shown = help ?? last {
-                ArgumentHelpRow(help: shown)
+            if let help {
+                // (It fades as the slot closes over it.)
+                ArgumentHelpRow(help: help)
                     .padding(.bottom, PromptBar.rowSpacing)
-                    .opacity(help == nil ? 0 : 1)
+                    .transition(.opacity)
             }
         }
         .frame(height: help == nil ? 0 : ArgumentHelpRow.height + PromptBar.rowSpacing, alignment: .bottomLeading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .clipped()
-        .onChange(of: help, initial: true) { if let help { last = help } }
     }
 }
 
@@ -649,7 +675,7 @@ struct PromptHint: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(maxWidth: 320, alignment: .trailing)
-                .frame(height: 19)
+                .frame(height: PromptTextView.lineHeight)
                 .contentTransition(.opacity)
                 .animation(.snappy(duration: 0.15), value: content.text)
                 .help("Return runs the line this way. ⌘Return runs it in \(pane.context.shellName).")
@@ -697,9 +723,10 @@ struct OfferView: View {
     let offer: PaneModel.Offer
 
     private var details: String {
-        let size = ByteCountFormatter.string(fromByteCount: Int64(offer.bytes), countStyle: .file)
+        // (Its size is said when it is known.)
+        let size = offer.bytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) + ", " } ?? ""
         return "With it, tabs on \(offer.host) get Swiftty's prompt, blocks and completion instead of the server's own shell. "
-            + "It is one file (\(size), for \(offer.system)), copied over this ssh connection to ~/\(SSH.backendPath). "
+            + "It is one file (\(size)for \(offer.system)), copied over this ssh connection to ~/\(SSH.backendPath). "
             + "Nothing else is changed, and it only runs while a tab uses it."
     }
 
@@ -759,15 +786,25 @@ struct RunningRow: View {
 
 /// The completion list: a glass panel anchored at the caret.
 struct CompletionList: View {
-    @Bindable var controller: PromptController
+    let controller: PromptController
 
     static let width: CGFloat = 340
-    static func height(for count: Int) -> CGFloat { min(CGFloat(count) * 26 + 10, 260) }
+    /// The room between the list and the bar it sits above.
+    static let gap: CGFloat = 8
+    /// How far left of the caret the list starts: its rows' contents then begin at the caret.
+    static let lead = padding + CompletionRow.padding
+    private static let padding: CGFloat = 5
+    private static let rowSpacing: CGFloat = 1
+    /// As tall as its rows, up to a height past which it scrolls.
+    private static let maxHeight: CGFloat = 260
+    private var height: CGFloat {
+        min(CGFloat(controller.items.count) * (CompletionRow.height + Self.rowSpacing) + Self.padding * 2, Self.maxHeight)
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
+                LazyVStack(alignment: .leading, spacing: Self.rowSpacing) {
                     ForEach(Array(controller.items.enumerated()), id: \.offset) { i, item in
                         CompletionRow(item: item, selected: i == controller.selection)
                             .id(i)
@@ -776,7 +813,7 @@ struct CompletionList: View {
                             .onTapGesture { controller.apply(item) }
                     }
                 }
-                .padding(5)
+                .padding(Self.padding)
             }
             .scrollIndicators(.never)
             .onChange(of: controller.selection) { _, i in
@@ -784,7 +821,7 @@ struct CompletionList: View {
                 withAnimation(.snappy(duration: 0.15)) { proxy.scrollTo(i, anchor: .center) }
             }
         }
-        .frame(width: Self.width, height: Self.height(for: controller.items.count))
+        .frame(width: Self.width, height: height)
         .glassEffect(.regular, in: .rect(cornerRadius: 12))
     }
 }
@@ -792,6 +829,9 @@ struct CompletionList: View {
 struct CompletionRow: View {
     let item: Completion
     let selected: Bool
+
+    static let height: CGFloat = 25
+    static let padding: CGFloat = 8
 
     var body: some View {
         HStack(spacing: 8) {
@@ -809,8 +849,8 @@ struct CompletionRow: View {
                     .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
             }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 25)
+        .padding(.horizontal, Self.padding)
+        .frame(height: Self.height)
         .foregroundStyle(selected ? .white : .primary)
         .background(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 7))
     }

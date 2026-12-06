@@ -11,21 +11,30 @@ import Sparkle
 final class Updater {
     static let shared = Updater()
 
-    private let controller: SPUStandardUpdaterController?
-    private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private let controller: SPUStandardUpdaterController?
+    @ObservationIgnored private var observations: [NSKeyValueObservation] = []
 
     /// Updates work in builds that carry a feed and a public key (release builds).
     let isAvailable: Bool
     private(set) var canCheckForUpdates = false
 
-    var automaticallyChecks: Bool {
-        get { controller?.updater.automaticallyChecksForUpdates ?? false }
-        set { controller?.updater.automaticallyChecksForUpdates = newValue }
+    // Sparkle keeps these two settings (in the app's defaults) and may change them itself
+    // (it asks once whether to check automatically). They are held here as well, following
+    // Sparkle's, so that views can bind to them.
+    var automaticallyChecks = false {
+        didSet {
+            if let updater = controller?.updater, updater.automaticallyChecksForUpdates != automaticallyChecks {
+                updater.automaticallyChecksForUpdates = automaticallyChecks
+            }
+        }
     }
 
-    var automaticallyDownloads: Bool {
-        get { controller?.updater.automaticallyDownloadsUpdates ?? false }
-        set { controller?.updater.automaticallyDownloadsUpdates = newValue }
+    var automaticallyDownloads = false {
+        didSet {
+            if let updater = controller?.updater, updater.automaticallyDownloadsUpdates != automaticallyDownloads {
+                updater.automaticallyDownloadsUpdates = automaticallyDownloads
+            }
+        }
     }
 
     private init() {
@@ -40,13 +49,30 @@ final class Updater {
             controller = nil
             return
         }
-        let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        let controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil)
         self.controller = controller
-        canCheckForUpdates = controller.updater.canCheckForUpdates
-        observations.append(controller.updater.observe(\.canCheckForUpdates, options: [.new]) { [weak self] _, change in
-            guard let can = change.newValue else { return }
-            Task { @MainActor in self?.canCheckForUpdates = can }
-        })
+        let updater = controller.updater
+        canCheckForUpdates = updater.canCheckForUpdates
+        automaticallyChecks = updater.automaticallyChecksForUpdates
+        automaticallyDownloads = updater.automaticallyDownloadsUpdates
+        observations = [
+            updater.observe(\.canCheckForUpdates) { [weak self] _, _ in Task { @MainActor in self?.followSparkle() } },
+            updater.observe(\.automaticallyChecksForUpdates) { [weak self] _, _ in Task { @MainActor in self?.followSparkle() } },
+            updater.observe(\.automaticallyDownloadsUpdates) { [weak self] _, _ in Task { @MainActor in self?.followSparkle() } },
+        ]
+    }
+
+    /// Something changed at Sparkle's end: take its values as they are now.
+    private func followSparkle() {
+        guard let updater = controller?.updater else { return }
+        if canCheckForUpdates != updater.canCheckForUpdates { canCheckForUpdates = updater.canCheckForUpdates }
+        if automaticallyChecks != updater.automaticallyChecksForUpdates { automaticallyChecks = updater.automaticallyChecksForUpdates }
+        if automaticallyDownloads != updater.automaticallyDownloadsUpdates { automaticallyDownloads = updater.automaticallyDownloadsUpdates }
+    }
+
+    /// Start looking for updates, on Sparkle's schedule. Called once, when the app has launched.
+    func start() {
+        controller?.startUpdater()
     }
 
     func checkForUpdates() {

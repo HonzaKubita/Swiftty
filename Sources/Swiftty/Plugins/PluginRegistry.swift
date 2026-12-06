@@ -1,11 +1,6 @@
 import Foundation
 import Observation
 
-extension Notification.Name {
-    /// The set of enabled plugins changed (one was installed, removed or switched).
-    static let pluginsChanged = Notification.Name("SwifttyPluginsChanged")
-}
-
 /// The plugins that are installed, which of them are switched on, and telling them what
 /// happens in tabs.
 ///
@@ -18,59 +13,105 @@ extension Notification.Name {
 @MainActor
 @Observable
 final class PluginRegistry {
-    static let shared = PluginRegistry()
+    #if DEBUG
+    /// The app's plugins. Development builds only: SWIFTTY_PLUGINS_DIR names another
+    /// folder for them, for trying things without touching the real one.
+    static let shared = PluginRegistry(folder: ProcessInfo.processInfo.environment["SWIFTTY_PLUGINS_DIR"]
+        .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? standardFolder)
+    #else
+    /// The app's plugins.
+    static let shared = PluginRegistry(folder: standardFolder)
+    #endif
     private static let disabledKey = "disabledPlugins"
     private static let seededKey = "seededPlugins"
 
+    /// The folder the plugins are files in.
+    let folder: URL
     /// The installed plugins, in the order their pills show.
     private(set) var plugins: [PluginScript] = []
-    /// File name → why it didn't load.
+    /// File name → what is wrong with it: why it didn't load, or couldn't be put there or removed.
     private(set) var problems: [String: String] = [:]
     private(set) var disabled: Set<String> {
-        didSet { UserDefaults.standard.set(disabled.sorted(), forKey: Self.disabledKey) }
+        didSet { defaults.set(disabled.sorted(), forKey: Self.disabledKey) }
     }
     /// Completion for the enabled plugins' commands.
     private(set) var engine = CompletionEngine(specs: [])
 
-    private init() {
-        disabled = Set(UserDefaults.standard.stringArray(forKey: Self.disabledKey) ?? [])
-        Self.seed()
+    private let defaults: UserDefaults
+    /// File name → why a plugin the app carries couldn't be put into the folder.
+    private let unseeded: [String: String]
+    /// What plugins are still doing about something that happened in a tab.
+    @ObservationIgnored private var inFlight: [UUID: Task<Void, Never>] = [:]
+
+    /// - Parameters:
+    ///   - folder: where the plugins are.
+    ///   - carried: the plugins to start with, put into the folder once (see `seed`).
+    ///   - defaults: where it is kept which plugins are switched off and which were put there.
+    init(folder: URL = standardFolder, carried: URL? = PluginRegistry.carried, defaults: UserDefaults = .standard) {
+        self.folder = folder
+        self.defaults = defaults
+        disabled = Set(defaults.stringArray(forKey: Self.disabledKey) ?? [])
+        unseeded = Self.seed(from: carried, into: folder, defaults: defaults)
         reload()
     }
 
     // MARK: Folders
 
     /// ~/Library/Application Support/Swiftty/Plugins
-    static var folder: URL {
-        #if DEBUG
-        // SWIFTTY_PLUGINS_DIR: another folder, for trying things without touching the real one.
-        if let dir = ProcessInfo.processInfo.environment["SWIFTTY_PLUGINS_DIR"] { return URL(fileURLWithPath: dir, isDirectory: true) }
-        #endif
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Swiftty/Plugins", isDirectory: true)
-    }
+    static let standardFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Swiftty/Plugins", isDirectory: true)
+
+    /// The folder of the app's plugins (see `shared`).
+    static var folder: URL { shared.folder }
 
     /// The copies of repository plugins the app carries (scripts/bundle.sh puts them there).
     static var carried: URL? { Bundle.main.resourceURL?.appendingPathComponent("plugins") }
 
-    /// Put the plugins the app carries into the Plugins folder, each one once: a plugin the
+    /// Put the plugins the app carries into a Plugins folder, each one once: a plugin the
     /// person removed afterwards stays removed, and one they changed stays theirs.
-    static func seed(from carried: URL? = carried, into folder: URL = folder, defaults: UserDefaults = .standard) {
-        guard let carried, let files = try? FileManager.default.contentsOfDirectory(at: carried, includingPropertiesForKeys: nil) else { return }
+    /// - Returns: file name → why it couldn't be put there. Such a plugin doesn't count as
+    ///   put there: the next launch tries again.
+    @discardableResult
+    static func seed(from carried: URL?, into folder: URL, defaults: UserDefaults) -> [String: String] {
+        // Run outside an app (the tests), nothing is carried.
+        guard let carried, FileManager.default.fileExists(atPath: carried.path) else { return [:] }
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: carried, includingPropertiesForKeys: nil)
+        } catch {
+            PluginScript.log.error("The plugins Swiftty carries couldn't be listed: \(error.localizedDescription, privacy: .public)")
+            return [:]
+        }
         var seeded = Set(defaults.stringArray(forKey: seededKey) ?? [])
+        var problems: [String: String] = [:]
         for file in files where file.pathExtension == "js" && !seeded.contains(file.lastPathComponent) {
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let target = folder.appendingPathComponent(file.lastPathComponent)
-            if !FileManager.default.fileExists(atPath: target.path) { try? FileManager.default.copyItem(at: file, to: target) }
-            seeded.insert(file.lastPathComponent)
+            let name = file.lastPathComponent
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let target = folder.appendingPathComponent(name)
+                // A file of that name that is there already is the person's own, and stays.
+                if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.copyItem(at: file, to: target) }
+                seeded.insert(name)
+            } catch {
+                problems[name] = "comes with Swiftty, but couldn't be put into the Plugins folder: \(error.localizedDescription)"
+            }
         }
         defaults.set(seeded.sorted(), forKey: seededKey)
+        return problems
     }
 
     /// Every plugin in a folder, and what's wrong with the files that didn't load.
     static func load(from folder: URL) -> (plugins: [PluginScript], problems: [String: String]) {
-        let files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // No folder yet: no plugins.
+            return ([], [:])
+        } catch {
+            return ([], [folder.lastPathComponent: "the folder couldn't be read: \(error.localizedDescription)"])
+        }
         var plugins: [PluginScript] = []
         var problems: [String: String] = [:]
         var taken = Set<String>()
@@ -99,10 +140,15 @@ final class PluginRegistry {
 
     /// Read the Plugins folder again. Every plugin starts afresh.
     func reload() {
+        // What the plugins were still doing ends with them.
+        inFlight.values.forEach { $0.cancel() }
+        inFlight = [:]
         plugins.forEach { $0.deactivate() }
-        let loaded = Self.load(from: Self.folder)
+        let loaded = Self.load(from: folder)
         plugins = loaded.plugins
-        problems = loaded.problems
+        // A carried plugin that couldn't be put into the folder is said for as long as no file of its name is there.
+        problems = unseeded.filter { !FileManager.default.fileExists(atPath: folder.appendingPathComponent($0.key).path) }
+            .merging(loaded.problems) { _, loading in loading }
         let active = plugins.filter { isEnabled($0) }
         active.forEach { $0.activate() }
         engine = CompletionEngine(specs: active.flatMap(\.commands))
@@ -112,7 +158,6 @@ final class PluginRegistry {
             emit(.tabOpened, in: tab)
             emit(.prompt, in: tab)
         }
-        NotificationCenter.default.post(name: .pluginsChanged, object: nil)
     }
 
     var enabled: [PluginScript] { plugins.filter { isEnabled($0) } }
@@ -124,10 +169,15 @@ final class PluginRegistry {
         reload()
     }
 
-    /// Take a plugin's file out of the folder.
+    /// Take a plugin's file out of the folder. When it can't be, the plugin stays as it is
+    /// and `problems` says why.
     func remove(_ plugin: PluginScript) {
-        try? FileManager.default.removeItem(at: plugin.file)
-        reload()
+        do {
+            try FileManager.default.removeItem(at: plugin.file)
+            reload()
+        } catch {
+            problems[plugin.file.lastPathComponent] = "couldn't be removed: \(error.localizedDescription)"
+        }
     }
 
     // MARK: Events
@@ -145,11 +195,16 @@ final class PluginRegistry {
     }
 
     /// Tell the plugins that listen for it of something that happened in a tab. Nothing
-    /// waits for them: each answers (sets its pills) when it is done.
+    /// waits for them: each answers (sets its pills) when it is done. What they are still
+    /// doing when the plugins start afresh (`reload`) is cancelled.
     func emit(_ event: PluginEvent, in tab: PluginTab) {
         for plugin in plugins where plugin.isActive {
             if case .tabClosed = event {} else if !plugin.listens(to: event) { continue }
-            Task { @MainActor in await plugin.dispatch(event, to: tab) }
+            let id = UUID()
+            inFlight[id] = Task { [weak self] in
+                await plugin.dispatch(event, to: tab)
+                self?.inFlight[id] = nil
+            }
         }
     }
 

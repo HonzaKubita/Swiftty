@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyVt
 import MetalKit
 
 /// What the terminal view asks its host to do.
@@ -13,10 +14,20 @@ public protocol TerminalViewDelegate: AnyObject {
 }
 
 /// A Metal view that draws a TerminalEngine and passes keys on to the program in it.
+///
+/// Keys go through the system's text input first (`NSTextInputClient`), so dead keys,
+/// input methods and the emoji picker work as in any text view.
 @MainActor
 public final class TerminalView: MTKView, MTKViewDelegate {
     public weak var terminalDelegate: TerminalViewDelegate?
-    public var engine: TerminalEngine? { didSet { needsFullRedraw = true; setNeedsDisplay(bounds) } }
+    public var engine: TerminalEngine? {
+        didSet {
+            // What was being composed was for the program that had the keyboard before.
+            if engine !== oldValue { discardMarkedText() }
+            needsFullRedraw = true
+            setNeedsDisplay(bounds)
+        }
+    }
 
     /// Padding around the grid, in points.
     public var contentInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14) {
@@ -26,9 +37,9 @@ public final class TerminalView: MTKView, MTKViewDelegate {
     /// When false, the host decides the grid size (see `setGrid`) instead of the view's bounds.
     public var sizesGridToBounds = true
 
-    /// When set, picks the viewport rows to draw for each frame (the running command's block
-    /// shows only the rows the program has written so far).
-    public var rowWindowProvider: ((TerminalFrame) -> Range<Int>?)?
+    /// Draw only the rows the program has written so far (`TerminalEngine.writtenRows`),
+    /// not the whole grid: the running command's block is as tall as its output.
+    public var showsWrittenRowsOnly = false { didSet { if showsWrittenRowsOnly != oldValue { setNeedsDisplay(bounds) } } }
 
     /// Inside a scroll view: wheel events go to it instead of scrolling the terminal.
     public var forwardsScrolling = false
@@ -49,7 +60,6 @@ public final class TerminalView: MTKView, MTKViewDelegate {
     private var renderer: TerminalRenderer?
     private var needsFullRedraw = true
     private var lastFrame: TerminalFrame?
-    private var markedText: NSMutableAttributedString?
 
     public init() {
         let device = MTLCreateSystemDefaultDevice()
@@ -60,7 +70,6 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         enableSetNeedsDisplay = true
         wantsLayer = true
         layer?.isOpaque = false
-        (layer as? CAMetalLayer)?.isOpaque = false
         delegate = self
         rebuildRenderer()
     }
@@ -101,7 +110,6 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         guard sizesGridToBounds else { return }
         let m = renderer.atlas.metrics
         let s = scale
-        renderer.padding = SIMD2(Float(contentInsets.left * s), Float(contentInsets.top * s))
         let usableW = bounds.width - contentInsets.left - contentInsets.right
         let usableH = bounds.height - contentInsets.top - contentInsets.bottom
         let cols = max(2, Int(usableW * s) / max(m.width, 1))
@@ -122,11 +130,22 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         needsFullRedraw = true
     }
 
-    public func draw(in view: MTKView) {
-        guard let renderer, let engine else { return }
-        if let f = engine.frame(force: needsFullRedraw) { lastFrame = f }
+    /// The engine's viewport, as up to date as the engine is.
+    private func currentFrame() -> TerminalFrame? {
+        guard let engine else { return nil }
+        if let frame = engine.frame(force: needsFullRedraw) { lastFrame = frame }
         needsFullRedraw = false
-        guard var frame = lastFrame else { return }
+        return lastFrame
+    }
+
+    public func draw(in view: MTKView) {
+        guard let renderer, var frame = currentFrame() else { return }
+        // Text being composed isn't the program's yet: it is drawn over the cells at the cursor.
+        if let layout = frame.layout(of: marked) {
+            frame = frame.showing(layout)
+            // Output or scrolling may have moved it: the input system's windows follow.
+            inputContext?.invalidateCharacterCoordinates()
+        }
         if !showsCursor { frame.cursor.visible = false }
         renderer.cursorFocused = window?.isKeyWindow == true && window?.firstResponder === self
         let bg = backgroundOverride?.usingColorSpace(.sRGB)
@@ -134,7 +153,7 @@ public final class TerminalView: MTKView, MTKViewDelegate {
             ?? MTLClearColor(red: Double(frame.background.r) / 255, green: Double(frame.background.g) / 255,
                              blue: Double(frame.background.b) / 255, alpha: 1)
         renderer.drawsBackground = backgroundOverride == nil
-        renderer.rowWindow = rowWindowProvider?(frame)
+        renderer.rowWindow = showsWrittenRowsOnly ? engine?.writtenRows.map { 0..<$0 } : nil
         renderer.draw(frame: frame, in: self, clear: clear)
     }
 
@@ -152,6 +171,7 @@ public final class TerminalView: MTKView, MTKViewDelegate {
     }
 
     public override func resignFirstResponder() -> Bool {
+        discardMarkedText()
         needsFullRedraw = true
         setNeedsDisplay(bounds)
         terminalDelegate?.terminalViewFocusChanged(self, focused: false)
@@ -160,9 +180,57 @@ public final class TerminalView: MTKView, MTKViewDelegate {
 
     // MARK: Keyboard
 
+    /// What the text input system made of a key that `keyDown` is handling.
+    private struct KeyInterpretation {
+        /// The text it typed, after any composition; nil when it typed none.
+        var text: String?
+        /// It named a command for the key (Return, an arrow, …).
+        var isCommand = false
+    }
+    /// One for each `keyDown` under way: more than one if handling a key leads to another.
+    private var interpretations: [KeyInterpretation] = []
+
     public override func keyDown(with event: NSEvent) {
+        key(event) { interpretKeyEvents([event]) }
+    }
+
+    /// Handle a key press. `interpret` hands the key to the text input system, which
+    /// answers through `NSTextInputClient` (in tests, a stand-in for an input method does).
+    func key(_ event: NSEvent, interpretedBy interpret: () -> Void) {
         if engine?.scrollbar.isAtBottom == false || scrollFraction != 0 { scrollToBottom() }
-        send(engine?.encode(event))
+        guard let engine else { return }
+        // Option as Meta: the program gets alt and the key. It is never part of a composition.
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.contains(.option) && !TerminalEngine.optionComposes {
+            send(engine.encode(event))
+            return
+        }
+        let wasComposing = !marked.isEmpty
+        interpretations.append(KeyInterpretation())
+        interpret()
+        let key = interpretations.removeLast()
+
+        if wasComposing {
+            // The key was the composition's. What it committed is text of its own, not
+            // this key's (an input method's ⌃M must not send the text as ⌃M's), and the
+            // key follows only if the input system also passed it on as a command.
+            // A lone control character is the key the input method used up, not text.
+            if let text = key.text, let first = text.unicodeScalars.first, text.unicodeScalars.count > 1 || first.value >= 0x20 {
+                send(engine.encode(text: text))
+                if key.isCommand { send(engine.encode(event)) }
+            } else {
+                // It changed the composition or ended it with nothing typed (Backspace
+                // or Escape on a pending accent): the program isn't to see it.
+                send(engine.encode(event, composing: true))
+            }
+        } else if let text = key.text {
+            // The text the key typed. Half a character (see `insertText`) sends nothing yet.
+            if !text.isEmpty { send(engine.encode(event, text: text)) }
+        } else {
+            // No text: the key itself (Return, an arrow, ⌃C, and keys the input system
+            // says nothing about), unless it began a composition.
+            send(engine.encode(event, composing: !marked.isEmpty))
+        }
     }
 
     private func send(_ data: Data?) {
@@ -190,18 +258,106 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         }
     }
 
+    // MARK: Text input
+
+    /// The text being composed. The program hasn't been sent it: it is only drawn at the cursor.
+    private var marked = MarkedText() {
+        didSet { if marked != oldValue { setNeedsDisplay(bounds) } }
+    }
+
+    /// Drop what is being composed, and tell the input system it is gone.
+    private func discardMarkedText() {
+        guard !marked.isEmpty else { return }
+        marked = MarkedText()
+        inputContext?.discardMarkedText()
+    }
+
+    /// Text from the input system for the program: part of the key being handled, or,
+    /// when no key typed it (the emoji picker, dictation), sent at once.
+    private func commit(_ text: String) {
+        guard !text.isEmpty else { return }
+        if let key = interpretations.indices.last {
+            interpretations[key].text = (interpretations[key].text ?? "") + text
+        } else {
+            if engine?.scrollbar.isAtBottom == false || scrollFraction != 0 { scrollToBottom() }
+            send(engine?.encode(text: text))
+        }
+    }
+
+    private static func string(_ text: Any) -> NSString {
+        (text as? NSAttributedString)?.string as NSString? ?? text as? NSString ?? ""
+    }
+
+    /// The first half of a character outside Unicode's basic plane, waiting for the
+    /// second: Unicode Hex Input inserts such a character as two UTF-16 units, one at a time.
+    private var leadSurrogate: unichar?
+
+    /// Inserted text as whole characters: half a character is kept until its other half
+    /// comes, and gives "" until then. A second half with no first is dropped.
+    private func wholeCharacters(_ text: NSString) -> String {
+        guard text.length == 1, UTF16.isLeadSurrogate(text.character(at: 0)) || UTF16.isTrailSurrogate(text.character(at: 0)) else {
+            leadSurrogate = nil
+            return text as String
+        }
+        let unit = text.character(at: 0)
+        if UTF16.isLeadSurrogate(unit) {
+            leadSurrogate = unit
+            // The key being handled typed this half: it is not to be sent as a key.
+            if let key = interpretations.indices.last, interpretations[key].text == nil { interpretations[key].text = "" }
+            return ""
+        }
+        defer { leadSurrogate = nil }
+        return leadSurrogate.map { String(decoding: [$0, unit], as: UTF16.self) } ?? ""
+    }
+
+    /// The part of `range` that lies in the marked text (the input system also asks for
+    /// ranges that don't).
+    private func markedPart(of range: NSRange) -> NSRange? {
+        guard range.location <= marked.length else { return nil }
+        return NSRange(location: range.location, length: min(range.length, marked.length - range.location))
+    }
+
+    /// The cells of the viewport `range` of the marked text takes, in the view's
+    /// coordinates; the cursor's cell when nothing is marked.
+    func textInputRect(for range: NSRange) -> NSRect {
+        guard let frame = currentFrame(), frame.cursor.isInViewport else {
+            return rect(row: 0, columns: 0..<0)
+        }
+        guard let layout = frame.layout(of: marked) else {
+            return rect(row: frame.cursor.y, columns: frame.cursor.x..<frame.cursor.x + 1)
+        }
+        // For a range outside the marked text: the place of its caret.
+        let columns = markedPart(of: range).map(layout.columns(for:)) ?? layout.caretColumn..<layout.caretColumn
+        return rect(row: layout.row, columns: columns.clamped(to: 0..<frame.columns))
+    }
+
+    /// Cells of a viewport row, in the view's coordinates.
+    private func rect(row: Int, columns: Range<Int>) -> NSRect {
+        let cell = cellSize
+        let top = CGFloat(renderer?.rowWindow?.lowerBound ?? 0) + scrollFraction
+        return NSRect(x: contentInsets.left + CGFloat(columns.lowerBound) * cell.width,
+                      y: contentInsets.top + (CGFloat(row) - top) * cell.height,
+                      width: CGFloat(columns.count) * cell.width, height: cell.height)
+    }
+
     // MARK: Scrolling
 
     /// Sub-row part of the scroll position, in rows (0..<1).
     public private(set) var scrollFraction: CGFloat = 0
-    /// Called when the scroll position changes (for overlays that follow rows).
-    public var onScroll: (() -> Void)?
     /// Called when the view has been put in a window (or taken out of one).
     public var onWindowChange: (() -> Void)?
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         onWindowChange?()
+    }
+
+    /// Called when the appearance the view is shown in changed (light or dark).
+    public var onAppearanceChange: (() -> Void)?
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?()
     }
     private var altScrollRemainder: CGFloat = 0
 
@@ -216,7 +372,6 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         guard f != scrollFraction else { return }
         scrollFraction = f
         renderer?.scrollFraction = Float(f)
-        onScroll?()
     }
 
     public override func scrollWheel(with event: NSEvent) {
@@ -250,7 +405,115 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         let row = pos.rounded(.down)
         if Int(row) != bar.offset { engine.scroll(toRow: Int(row)) }
         setScrollFraction(pos - row)
-        onScroll?()
         setNeedsDisplay(bounds)
+    }
+}
+
+// MARK: - Rows written so far
+
+extension TerminalEngine {
+    /// How many of the terminal's rows the program has written to: those down to the
+    /// cursor's, less the cursor's own row while nothing is on it (the cursor waits at its
+    /// start, and its cells are blank), unless it is all there is.
+    ///
+    /// It is asked of the terminal itself (where its cursor is and, when that is the start
+    /// of a row, what the row's cells hold), not of a frame: no frame is made or used up
+    /// for it.
+    public var writtenRows: Int? {
+        guard let terminal else { return nil }
+        var row: UInt16 = 0, column: UInt16 = 0
+        guard ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &row) == GHOSTTY_SUCCESS,
+              ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X, &column) == GHOSTTY_SUCCESS else { return nil }
+        var last = Int(row)
+        if last > 0, column == 0, isBlank(row: last) { last -= 1 }
+        return last + 1
+    }
+
+    /// Whether a row of the terminal's active area holds nothing but blanks.
+    private func isBlank(row: Int) -> Bool {
+        guard let terminal else { return true }
+        for column in 0..<columns {
+            var point = GhosttyPoint()
+            point.tag = GHOSTTY_POINT_TAG_ACTIVE
+            point.value.coordinate = GhosttyPointCoordinate(x: UInt16(column), y: UInt32(row))
+            var ref = GhosttyGridRef()
+            var cell: GhosttyCell = 0
+            guard ghostty_terminal_grid_ref(terminal, point, &ref) == GHOSTTY_SUCCESS,
+                  ghostty_grid_ref_cell(&ref, &cell) == GHOSTTY_SUCCESS else { continue }
+            var codepoint: UInt32 = 0
+            ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CODEPOINT, &codepoint)
+            if codepoint != 0, codepoint != 32 { return false }
+        }
+        return true
+    }
+}
+
+// MARK: - NSTextInputClient
+
+/// The view shows the input system one piece of text: what is being composed. Nothing else
+/// is in it to select or replace: what has been typed belongs to the program.
+extension TerminalView: @MainActor NSTextInputClient {
+    /// Inserted text takes the place of what was being composed. `replacementRange` can
+    /// only mean that marked text: nothing else is in the view to replace. (The accent
+    /// menu would ask to replace a letter already typed; press-and-hold is turned off for
+    /// the whole app, as terminals do to keep key repeat, so that never comes up.)
+    public func insertText(_ string: Any, replacementRange: NSRange) {
+        marked = MarkedText()
+        commit(wholeCharacters(Self.string(string)))
+    }
+
+    public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let text = Self.string(string) as String
+        let length = text.utf16.count
+        let location = min(selectedRange.location, length)
+        marked = MarkedText(text: text, selection: NSRange(location: location, length: min(selectedRange.length, length - location)))
+    }
+
+    /// The input system ends the composition as it stands: what was marked is typed.
+    public func unmarkText() {
+        let text = marked.text
+        marked = MarkedText()
+        commit(text)
+    }
+
+    public func hasMarkedText() -> Bool { !marked.isEmpty }
+
+    public func markedRange() -> NSRange {
+        marked.isEmpty ? NSRange(location: NSNotFound, length: 0) : NSRange(location: 0, length: marked.length)
+    }
+
+    public func selectedRange() -> NSRange {
+        marked.isEmpty ? NSRange(location: NSNotFound, length: 0) : marked.selection
+    }
+
+    public func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        guard let actual = markedPart(of: range), actual.length > 0 else { return nil }
+        actualRange?.pointee = actual
+        return NSAttributedString(string: (marked.text as NSString).substring(with: actual), attributes: [.font: font])
+    }
+
+    /// Marked text is drawn one way (underlined): no attribute of the input system's changes it.
+    public func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    /// In screen coordinates: where the input system puts its own windows (an input
+    /// method's candidates, the emoji picker).
+    public func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        if let actual = markedPart(of: range) { actualRange?.pointee = actual }
+        let rect = convert(textInputRect(for: range), to: nil)
+        return window?.convertToScreen(rect) ?? rect
+    }
+
+    public func characterIndex(for point: NSPoint) -> Int {
+        guard let window, let frame = currentFrame(), let layout = frame.layout(of: marked) else { return NSNotFound }
+        let location = convert(window.convertPoint(fromScreen: point), from: nil)
+        let row = rect(row: layout.row, columns: 0..<frame.columns)
+        guard row.contains(location) else { return NSNotFound }
+        return layout.utf16Index(atColumn: Int((location.x - row.minX) / cellSize.width)) ?? NSNotFound
+    }
+
+    /// The terminal has no editing commands of its own to perform. A command only tells
+    /// `keyDown` that the input system passed the key on (which matters after a composition).
+    public override func doCommand(by selector: Selector) {
+        if let key = interpretations.indices.last { interpretations[key].isCommand = true }
     }
 }

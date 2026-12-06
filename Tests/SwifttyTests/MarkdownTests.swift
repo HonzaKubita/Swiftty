@@ -2,6 +2,11 @@ import Foundation
 import Testing
 @testable import Swiftty
 
+/// In these tests a line of a page is written as the text it is read from.
+extension MarkdownText: ExpressibleByStringLiteral {
+    public init(stringLiteral value: String) { self.init(value) }
+}
+
 @Suite struct MarkdownTests {
     private func kinds(_ text: String) -> [MarkdownBlock.Kind] { Markdown.parse(text).map(\.kind) }
 
@@ -64,5 +69,38 @@ import Testing
         #expect(styled.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
         // Text that isn't Markdown comes through as it is.
         #expect(String(Markdown.inline("5 * 3 < 20 & more_text_here").characters) == "5 * 3 < 20 & more_text_here")
+    }
+
+    @Test func picturesInALine() {
+        // A picture's description stands for it, as a link to the picture.
+        let styled = Markdown.inline("see ![the logo](https://example.com/logo.png) here")
+        #expect(String(styled.characters) == "see the logo here")
+        #expect(styled.runs.contains { $0.link?.absoluteString == "https://example.com/logo.png" } && !styled.runs.contains { $0.imageURL != nil })
+        // A picture that is itself a link goes where the link goes.
+        let badge = Markdown.inline("[![build](badge.svg)](https://example.com/ci)")
+        #expect(String(badge.characters) == "build" && badge.runs.allSatisfy { $0.link?.absoluteString == "https://example.com/ci" })
+        // One without a description is called by its file's name, whatever stands around it.
+        let bare = Markdown.inline("**before** ![](shots/one.png) and ![](https://example.com/two.png) `after`")
+        #expect(String(bare.characters) == "before one.png and two.png after")
+        #expect(bare.runs.contains { $0.link?.absoluteString == "shots/one.png" } && bare.runs.contains { $0.link?.absoluteString == "https://example.com/two.png" })
+        #expect(bare.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true } && !String(bare.characters).contains("\u{FFFC}"))
+        // "![" that is code, or just text, is left as it was written.
+        #expect(String(Markdown.inline("use `items![0]` and `![x](y)`").characters) == "use items![0] and ![x](y)")
+        #expect(String(Markdown.inline("wow![really]").characters) == "wow![really]")
+    }
+
+    @Test func aLinesStylesAreWorkedOutWhenThePageIsRead() async throws {
+        let blocks = Markdown.parse("# A **bold** title\n\nSome `code` here.\n\n| Key |\n|---|\n| [a](https://example.com) |\n")
+        guard case .heading(1, let title) = try #require(blocks.first).kind else { Issue.record("not a heading"); return }
+        // The block holds the line as it was written and as it is drawn.
+        #expect(title.source == "A **bold** title" && String(title.styled.characters) == "A bold title")
+        guard case .paragraph(let text) = blocks[1].kind else { Issue.record("not a paragraph"); return }
+        #expect(text.styled.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+        guard case .table(let header, let rows) = blocks[2].kind else { Issue.record("not a table"); return }
+        #expect(String(header[0].styled.characters) == "Key" && rows[0][0].styled.runs.contains { $0.link?.absoluteString == "https://example.com" })
+        // Two lines written the same are the same, and reading away from the main thread gives the same page.
+        #expect(MarkdownText("*x*") == "*x*" && MarkdownText("*x*") != "x")
+        let list = "- one\n- two\n\n> quoted\n"
+        #expect(await Markdown.read(list) == Markdown.parse(list))
     }
 }

@@ -6,35 +6,51 @@ import GhosttyVt
 /// keys, the Kitty keyboard protocol, bracketed paste, …), so the engine does it.
 extension TerminalEngine {
     /// When false, Option acts as Meta (alt), as in most terminals.
-    nonisolated(unsafe) public static var optionComposes = false
+    public static var optionComposes = false
 
     /// The bytes for a key event from AppKit; nil when the key sends nothing.
-    public func encode(_ e: NSEvent) -> Data? {
+    ///
+    /// `text` is what the text input system made of the key: a dead key's accent and the
+    /// letter after it come back as one "á". Without it, the text is what the key itself
+    /// types. `composing` says the key went into text that is still being composed.
+    public func encode(_ e: NSEvent, text composed: String? = nil, composing: Bool = false) -> Data? {
         let flags = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let plain = e.characters(byApplyingModifiers: []) ?? ""
         var text = ""
         var consumed: NSEvent.ModifierFlags = []
-        if e.type == .keyDown {
-            // Text typed, ignoring control (the encoder applies ctrl itself).
-            let typed = e.characters(byApplyingModifiers: flags.subtracting([.control, .command])) ?? ""
-            if let scalar = typed.unicodeScalars.first, scalar.value >= 0x20, scalar.value != 0x7F,
-               !(0xF700...0xF8FF).contains(scalar.value) {
-                text = typed
-                let plain = e.characters(byApplyingModifiers: []) ?? ""
-                if typed != plain { consumed = flags.intersection([.shift, .option]) }
-            }
-            // Option as Meta: send alt + the plain key, not the special character option makes.
-            if flags.contains(.option) && !Self.optionComposes {
-                text = e.characters(byApplyingModifiers: flags.subtracting([.control, .command, .option])) ?? ""
-                if let scalar = text.unicodeScalars.first, scalar.value < 0x20 || (0xF700...0xF8FF).contains(scalar.value) { text = "" }
-                consumed = flags.intersection(.shift)
+        if e.type == .keyDown, !composing {
+            // A control character isn't text: the key and its modifiers say what to send.
+            if let composed, let scalar = composed.unicodeScalars.first, scalar.value >= 0x20, scalar.value != 0x7F {
+                text = composed
+                if composed != plain { consumed = flags.intersection([.shift, .option]) }
+            } else {
+                // Text typed, ignoring control (the encoder applies ctrl itself).
+                let typed = e.characters(byApplyingModifiers: flags.subtracting([.control, .command])) ?? ""
+                if let scalar = typed.unicodeScalars.first, scalar.value >= 0x20, scalar.value != 0x7F,
+                   !(0xF700...0xF8FF).contains(scalar.value) {
+                    text = typed
+                    if typed != plain { consumed = flags.intersection([.shift, .option]) }
+                }
+                // Option as Meta: send alt + the plain key, not the special character option makes.
+                if flags.contains(.option) && !Self.optionComposes {
+                    text = e.characters(byApplyingModifiers: flags.subtracting([.control, .command, .option])) ?? ""
+                    if let scalar = text.unicodeScalars.first, scalar.value < 0x20 || (0xF700...0xF8FF).contains(scalar.value) { text = "" }
+                    consumed = flags.intersection(.shift)
+                }
             }
         }
-        let unshifted = (e.characters(byApplyingModifiers: []) ?? "").unicodeScalars.first.map(\.value) ?? 0
+        let unshifted = plain.unicodeScalars.first.map(\.value) ?? 0
         let action: GhosttyKeyAction = e.type == .keyUp ? GHOSTTY_KEY_ACTION_RELEASE
             : e.isARepeat ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS
         return encode(key: Self.keys[e.keyCode] ?? GHOSTTY_KEY_UNIDENTIFIED, action: action, mods: Self.mods(flags),
                       consumed: Self.mods(consumed), text: text,
-                      unshifted: (0xF700...0xF8FF).contains(unshifted) ? 0 : unshifted)
+                      unshifted: (0xF700...0xF8FF).contains(unshifted) ? 0 : unshifted, composing: composing)
+    }
+
+    /// The bytes for text that no key typed: what the emoji picker, dictation or an input
+    /// method hands over. The program reads it as typed text, not as a paste.
+    public func encode(text: String) -> Data? {
+        encode(key: GHOSTTY_KEY_UNIDENTIFIED, action: GHOSTTY_KEY_ACTION_PRESS, mods: 0, consumed: 0, text: text, unshifted: 0)
     }
 
     /// The bytes for a key that didn't come from the keyboard (e.g. arrows for wheel scrolling).
@@ -43,18 +59,17 @@ extension TerminalEngine {
     }
 
     public enum Key {
-        case arrowUp, arrowDown, enter
+        case arrowUp, arrowDown
         var ghostty: GhosttyKey {
             switch self {
             case .arrowUp: GHOSTTY_KEY_ARROW_UP
             case .arrowDown: GHOSTTY_KEY_ARROW_DOWN
-            case .enter: GHOSTTY_KEY_ENTER
             }
         }
     }
 
     private func encode(key: GhosttyKey, action: GhosttyKeyAction, mods: GhosttyMods, consumed: GhosttyMods,
-                        text: String, unshifted: UInt32) -> Data? {
+                        text: String, unshifted: UInt32, composing: Bool = false) -> Data? {
         guard let terminal else { return nil }
         if keyEncoder == nil { ghostty_key_encoder_new(nil, &keyEncoder) }
         if keyEvent == nil { ghostty_key_event_new(nil, &keyEvent) }
@@ -66,7 +81,7 @@ extension TerminalEngine {
         ghostty_key_event_set_key(keyEvent, key)
         ghostty_key_event_set_mods(keyEvent, mods)
         ghostty_key_event_set_consumed_mods(keyEvent, consumed)
-        ghostty_key_event_set_composing(keyEvent, false)
+        ghostty_key_event_set_composing(keyEvent, composing)
         ghostty_key_event_set_unshifted_codepoint(keyEvent, unshifted)
         // The event borrows the text: it has to stay alive until the event is encoded.
         var utf8 = Array(text.utf8)

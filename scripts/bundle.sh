@@ -10,8 +10,20 @@ swift build -c "$CONFIG" --product Swiftty
 BIN="$(swift build -c "$CONFIG" --show-bin-path)"
 APP="$ROOT/build/Swiftty.app"
 VERSION="$(cat "$ROOT/VERSION")"
-# Sparkle compares build numbers: one per commit, always increasing.
-BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
+# Sparkle compares build numbers: one per commit, always increasing. A release must have
+# the real one (a wrong one makes an update look older than what people have), so there
+# git has to answer, and to know the whole history. Elsewhere 1 will do.
+if [ "$CONFIG" = release ]; then
+  # (When git can't answer, it says why itself and the script ends there.)
+  BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD)"
+  SHALLOW="$(git -C "$ROOT" rev-parse --is-shallow-repository)"
+  if [ "$SHALLOW" != false ]; then
+    echo "bundle.sh: this checkout doesn't hold the whole history, so its commits can't be counted for a release's build number" >&2
+    exit 1
+  fi
+else
+  BUILD_NUMBER="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
+fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Swiftty" "$APP/Contents/MacOS/Swiftty"
@@ -35,6 +47,16 @@ if [ ! -d "$PLUGINS_REPO/plugins" ]; then
   PLUGINS_REPO="$ROOT/build/swiftty-plugins"
   rm -rf "$PLUGINS_REPO"
   git clone --quiet --depth 1 https://github.com/HonzaKubita/swiftty-plugins "$PLUGINS_REPO"
+fi
+# A release carries the plugins of one commit, which is said, and nothing that isn't in it.
+if [ "$CONFIG" = release ]; then
+  PLUGINS_CHANGES="$(git -C "$PLUGINS_REPO" status --porcelain)"
+  if [ -n "$PLUGINS_CHANGES" ]; then
+    echo "bundle.sh: $PLUGINS_REPO has changes that aren't committed; a release doesn't take plugins from there:" >&2
+    echo "$PLUGINS_CHANGES" >&2
+    exit 1
+  fi
+  echo "bundle.sh: plugins from $PLUGINS_REPO at $(git -C "$PLUGINS_REPO" rev-parse HEAD)" >&2
 fi
 mkdir -p "$APP/Contents/Resources/plugins"
 for plugin in $DEFAULT_PLUGINS; do
@@ -75,6 +97,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-for helper in "$APP"/Contents/Helpers/*; do codesign --force --sign - "$helper" >/dev/null 2>&1 || true; done
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+# Signed here without an identity; release.sh signs again with one, the same way.
+. "$ROOT/scripts/sign.sh"
+sign_app "$APP" -
 echo "$APP"

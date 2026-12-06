@@ -35,7 +35,10 @@ public struct FrameCell: Sendable {
 }
 
 public struct FrameCursor: Sendable {
+    /// Viewport cell; 0, 0 when the cursor isn't in the viewport.
     public var x: Int, y: Int
+    /// Whether the cursor's cell is one of the viewport's (it isn't when scrolled back far enough).
+    var isInViewport: Bool
     public var visible: Bool
     public var style: Int            // GhosttyCursorStyle
     public var color: RGB?
@@ -52,10 +55,6 @@ public struct TerminalFrame: Sendable {
     public var background: RGB
     public var foreground: RGB
     public var cursor: FrameCursor
-    public var dirtyRows: IndexSet
-    public var fullRedraw: Bool
-    /// True when the viewport shows the newest output.
-    public var atBottom: Bool
 }
 
 public struct Scrollbar: Sendable, Equatable {
@@ -241,14 +240,6 @@ public final class TerminalEngine {
         value(GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, as: GhosttyTerminalScreen.self) == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
     }
 
-    public var isMouseTracking: Bool { value(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING, as: Bool.self) ?? false }
-
-    public var title: String {
-        guard let terminal else { return "" }
-        var s = GhosttyString()
-        return ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_TITLE, &s) == GHOSTTY_SUCCESS ? s.string : ""
-    }
-
     public var scrollbar: Scrollbar {
         let s = value(GHOSTTY_TERMINAL_DATA_SCROLLBAR, as: GhosttyTerminalScrollbar.self)
         return Scrollbar(total: Int(s?.total ?? 0), offset: Int(s?.offset ?? 0), visible: Int(s?.len ?? 0))
@@ -262,14 +253,6 @@ public final class TerminalEngine {
     }
 
     // MARK: Viewport
-
-    public func scroll(byRows delta: Int) {
-        guard let terminal else { return }
-        var v = GhosttyTerminalScrollViewport()
-        v.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA
-        v.value.delta = delta
-        ghostty_terminal_scroll_viewport(terminal, v)
-    }
 
     public func scrollToBottom() {
         guard let terminal else { return }
@@ -311,26 +294,19 @@ public final class TerminalEngine {
         ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_COLS, &cols)
         ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_ROWS, &rowCount)
 
-        var it: GhosttyRenderStateRowIterator? = rowIterator
-        ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &it)
+        // The library points the iterator (and, for each row below, the cells) it is
+        // handed at this state: what it takes is a pointer to the handle.
+        ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &self.rowIterator)
 
         var cells: [[FrameCell]] = []
         cells.reserveCapacity(Int(rowCount))
-        var dirtyRows = IndexSet()
-        var y = 0
-        var cellsHandle: GhosttyRenderStateRowCells? = rowCells
         var utf8 = [UInt8](repeating: 0, count: 64)
         while ghostty_render_state_row_iterator_next(rowIterator) {
-            var rowDirty = false
-            ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY, &rowDirty)
-            if rowDirty || force || dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL { dirtyRows.insert(y) }
-
             var sel = GhosttyRenderStateRowSelection()
             sel.size = MemoryLayout<GhosttyRenderStateRowSelection>.size
             let hasSel = ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &sel) == GHOSTTY_SUCCESS
 
-
-            ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cellsHandle)
+            ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &self.rowCells)
             var row: [FrameCell] = []
             row.reserveCapacity(Int(cols))
             var x = 0
@@ -354,7 +330,6 @@ public final class TerminalEngine {
                         if n > 0 { cluster = String(decoding: utf8[0..<n], as: UTF8.self) }
                     }
                 }
-                let n = Int(graphemes)
 
                 var style = GhosttyStyle()
                 var hasStyling = false
@@ -383,25 +358,21 @@ public final class TerminalEngine {
                 x += 1
             }
             cells.append(row)
-            var clean = false
-            ghostty_render_state_row_set(rowIterator, GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY, &clean)
-            y += 1
         }
+        // The frame holds every row: nothing in the render state is left to draw.
         ghostty_render_state_clean(renderState)
-        _ = it
         var overscan = GhosttyRenderStateOverscan(above: 0, below: 0)
         ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_OVERSCAN, &overscan)
 
         let cursor = FrameCursor(
-            x: Int(cur.viewport_x), y: Int(cur.viewport_y),
+            x: cur.viewport_has_value ? Int(cur.viewport_x) : 0, y: cur.viewport_has_value ? Int(cur.viewport_y) : 0,
+            isInViewport: cur.viewport_has_value,
             visible: cur.visible && cur.viewport_has_value,
             style: Int(cur.visual_style.rawValue),
             color: colors.cursor_has_value ? RGB(colors.cursor) : nil)
         return TerminalFrame(
             columns: Int(cols), rows: Int(rowCount), firstRow: -Int(overscan.above), cells: cells,
-            background: bgDefault, foreground: fgDefault, cursor: cursor,
-            dirtyRows: dirtyRows, fullRedraw: dirty == GHOSTTY_RENDER_STATE_DIRTY_FULL || force,
-            atBottom: overscan.below == 0)
+            background: bgDefault, foreground: fgDefault, cursor: cursor)
     }
 }
 
