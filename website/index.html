@@ -12,15 +12,17 @@
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { height: 100%; }
   body {
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    min-height: 100%; padding: 48px 16px; text-align: center;
     background: #faf8f5; color: #1d1a18;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
+  .hero {
+    position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-height: 100%; padding: 48px 16px; text-align: center;
+  }
   .icon { width: 144px; height: 144px; }
-  h1 { margin-top: 16px; font-size: 56px; font-weight: 700; letter-spacing: -0.04em; }
-  p { margin-top: 10px; font-size: 19px; color: #6b645e; }
+  .hero h1 { margin-top: 16px; font-size: 56px; font-weight: 700; letter-spacing: -0.04em; }
+  .hero p { margin-top: 10px; font-size: 19px; color: #6b645e; }
   .download {
     margin-top: 32px; display: inline-flex; align-items: center; gap: 10px;
     padding: 14px 26px; border-radius: 14px; text-decoration: none;
@@ -31,18 +33,111 @@
   .download svg { width: 18px; height: 18px; }
   .meta { margin-top: 14px; font-size: 13px; color: #9a928a; }
   .meta a { color: inherit; }
+  .more {
+    position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%);
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+    font-size: 13px; color: #9a928a; text-decoration: none; transition: color .2s, opacity .3s;
+  }
+  .more:hover { color: #6b645e; }
+  .more svg { width: 18px; height: 18px; animation: nudge 2s ease-in-out infinite; }
+  .more.gone { opacity: 0; pointer-events: none; }
+  @keyframes nudge { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(4px); } }
+  @media (prefers-reduced-motion: reduce) { .more svg { animation: none; } }
+  @media (max-height: 520px) { .more { display: none; } }
+  html { scroll-behavior: smooth; }
+
+  /* Below the first screen: what it does, and why. */
+  main { max-width: 1040px; margin: 0 auto; padding: 0 20px 96px; }
+  .show { padding: 56px 0; text-align: center; }
+  .show h2, .why h2 { font-size: 34px; font-weight: 700; letter-spacing: -0.03em; }
+  .show > p { max-width: 620px; margin: 12px auto 0; font-size: 18px; line-height: 1.5; color: #6b645e; }
+  .show video, .show img { display: block; width: 100%; height: auto; border-radius: 22px; }
+  .show .media { margin-top: 32px; }
+  .grid { margin-top: 32px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .grid figcaption { margin-top: 10px; font-size: 14px; color: #9a928a; }
+  .why { max-width: 660px; margin: 0 auto; padding: 72px 0 24px; }
+  .why h2 { text-align: center; margin-bottom: 28px; }
+  .why p { margin-top: 18px; font-size: 18px; line-height: 1.6; color: #4a443f; }
+  .why strong { color: #1d1a18; }
+  .why a { color: #d8481f; }
+  .why .note {
+    margin-top: 32px; padding: 16px 20px; border-radius: 14px; background: #f1ece5;
+    font-size: 15px; line-height: 1.5; color: #6b645e;
+  }
+  .end { padding: 64px 0 0; text-align: center; }
+  .end .download { margin-top: 0; }
+  @media (max-width: 700px) {
+    .show { padding: 40px 0; }
+    .show h2, .why h2 { font-size: 27px; }
+    .show > p, .why p { font-size: 16px; }
+    .show video, .show img { border-radius: 12px; }
+    .grid { grid-template-columns: 1fr; }
+  }
 </style>
 </head>
 <body>
-  <img class="icon" src="icon.png" alt="Swiftty icon" width="144" height="144">
-  <h1>Swiftty</h1>
-  <p>A native Mac terminal that is its own shell.</p>
-  <a class="download" id="download" href="https://github.com/HonzaKubita/Swiftty/releases/latest">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
-    Download for Mac
+<header class="hero">
+    <img class="icon" src="icon.png" alt="Swiftty icon" width="144" height="144">
+    <h1>Swiftty</h1>
+    <p>A native Mac terminal that is its own shell.</p>
+    <a class="download" id="download" href="https://github.com/HonzaKubita/Swiftty/releases/latest">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+      Download for Mac
+    </a>
+    <div class="meta"><span id="version">macOS 27 · Apple silicon</span> · <a href="https://github.com/HonzaKubita/Swiftty">GitHub</a></div>
+  <a class="more" id="more" href="#more-below" aria-label="Scroll to see what Swiftty does">
+    See what it does
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
   </a>
-  <div class="meta"><span id="version">macOS 27 · Apple silicon</span> · <a href="https://github.com/HonzaKubita/Swiftty">GitHub</a></div>
+</header>
+
+<main id="more-below">
+  <section class="show">
+    <h2>A prompt that tells you what will run</h2>
+    <p>The command line is a real Mac text field. As you type, Swiftty says how the line will run, shows what each argument is, and completes branches and files in a native list.</p>
+    <div class="media"><video src="media/prompt.mp4" poster="media/prompt.jpg" width="1680" height="1200" autoplay muted loop playsinline preload="metadata" aria-label="Typing commands in Swiftty: a mistyped name is flagged, git branches are completed, a pipe is handed to zsh"></video></div>
+  </section>
+
+  <section class="show">
+    <h2>Files, without leaving the tab</h2>
+    <p>Click the folder pill to walk through folders like in Finder. A file opens in the built-in viewer: CSV as a table, Markdown as a page, images and PDFs as themselves.</p>
+    <div class="media"><video src="media/files.mp4" poster="media/files.jpg" width="1680" height="1200" autoplay muted loop playsinline preload="metadata" aria-label="Browsing folders from the folder pill, opening a CSV file as a table and a Markdown file as a page"></video></div>
+    <div class="grid">
+      <figure><img src="media/markdown.png" width="1680" height="1200" loading="lazy" alt="A Markdown file shown as a formatted page"><figcaption>Markdown as a page</figcaption></figure>
+      <figure><img src="media/csv.png" width="1680" height="1200" loading="lazy" alt="A CSV file shown as a table"><figcaption>CSV as a table you can sort</figcaption></figure>
+      <figure><img src="media/photo.png" width="1680" height="1200" loading="lazy" alt="A photo shown in the viewer"><figcaption>Images, PDFs, film and sound</figcaption></figure>
+      <figure><img src="media/vim.png" width="1680" height="1200" loading="lazy" alt="vim running full screen in a tab"><figcaption>Full-screen programs still get a real terminal</figcaption></figure>
+    </div>
+  </section>
+
+  <section class="show">
+    <h2>The same on your servers</h2>
+    <p>Open a tab on another machine over ssh. Swiftty offers to copy its small backend there, and the server gets the same prompt, blocks and completions as your Mac.</p>
+    <div class="media"><video src="media/remote.mp4" poster="media/remote.jpg" width="1680" height="1200" autoplay muted loop playsinline preload="metadata" aria-label="Opening a tab on a server: picking the host, installing the backend, running commands in blocks"></video></div>
+  </section>
+
+  <section class="why" id="why">
+    <h2>Why?</h2>
+    <p>I never liked text UIs. Drawing an interface out of characters made sense when characters were all a screen could show. Today we can make real GPU calls, and yet when I looked at my customized zsh inside Ghostty, all of it (the prompt, the completions, the conda environment, the current folder) was still “drawn” with text.</p>
+    <p><strong>Why not draw a proper UI?</strong> Warp does, and I liked that a lot: text editing that works like in the rest of the system, real scrolling. But underneath, it still runs zsh, and has to steer it with escape sequences and wrappers. That made me ask a more basic question.</p>
+    <p><strong>Why do we have a shell at all?</strong> Because we need a way to run the programs on our computer. It is text-based for historical reasons: it comes from a time before desktops. At its core, a shell is just a program that launches other programs.</p>
+    <p><strong>zsh is really two things in one.</strong> There is the logic, which starts your commands, and there is the text frontend we all know. Alternative terminals replace the window around zsh, but keep that same old frontend.</p>
+    <p><strong>Swiftty replaces both.</strong> It is your terminal emulator and your shell in one app. The part that runs commands and the part you look at were designed together, with native macOS controls, so it can do cleanly what is awkward to bolt onto a stream of text.</p>
+    <p>This is one person’s opinion, formed in less time programming than many of you have spent, so I may well be wrong. I would love to hear what you think, about the idea and about Swiftty: <a href="https://github.com/HonzaKubita/Swiftty/issues">open an issue</a>, or for a longer chat find me on Discord as <strong>qb1t</strong>.</p>
+    <p class="note">Swiftty is a personal experiment that I build in my free time, and it is vibe-coded. It comes with no warranty, and I don’t recommend it as your main shell or for anything you depend on.</p>
+  </section>
+
+  <div class="end">
+    <a class="download" id="download2" href="https://github.com/HonzaKubita/Swiftty/releases/latest">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
+      Download for Mac
+    </a>
+    <div class="meta"><a href="https://github.com/HonzaKubita/Swiftty">GitHub</a> · MIT License</div>
+  </div>
+</main>
 <script>
+  // The scroll hint fades once you have started scrolling.
+  addEventListener('scroll', () => document.getElementById('more').classList.toggle('gone', scrollY > 40), { passive: true });
   // Link straight to the latest release's disk image (or zip, for older releases).
   fetch('https://api.github.com/repos/HonzaKubita/Swiftty/releases/latest')
     .then(r => (r.ok ? r.json() : null))
@@ -51,6 +146,7 @@
       const file = assets.find(a => /\.dmg$/i.test(a.name)) || assets.find(a => /\.zip$/i.test(a.name));
       if (!file) return;
       document.getElementById('download').href = file.browser_download_url;
+      document.getElementById('download2').href = file.browser_download_url;
       document.getElementById('version').textContent = rel.tag_name + ' · macOS 27 · Apple silicon';
     })
     .catch(() => {});

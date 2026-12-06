@@ -14,13 +14,78 @@
 </p>
 
 <p align="center">
-  <img src=".github/screenshot.png" alt="Swiftty showing command blocks, a failed command, and the native prompt" width="860">
+  <img src=".github/screenshot.png" alt="Swiftty showing command blocks, a failed command, a line that ran in zsh, and the native prompt" width="860">
 </p>
 
-> [!NOTE]
-> This page describes `main`, which is ahead of the latest release. Release 0.3.0 is an earlier design built on
-> the Rex server; its code lives on the [`legacy-rex`](https://github.com/HonzaKubita/Swiftty/tree/legacy-rex) branch.
-> To try what is described here, [build it yourself](#building-from-source).
+## See it
+
+### A prompt that tells you what will run
+
+The command line is a real Mac text field. As you type, Swiftty says how the line will run (the program's
+path, "No program called gti", "Runs in zsh: a pipe"), shows what each argument is, and completes branches
+and files in a native list.
+
+<p align="center">
+  <img src="website/media/prompt.gif" alt="Typing commands in Swiftty: a mistyped name is flagged, git branches are completed, a pipe is handed to zsh" width="840">
+</p>
+
+### Files, without leaving the tab
+
+Click the folder pill (or type `browse`) to walk through folders like in Finder; the tab goes along.
+A file opens in the built-in viewer: CSV as a table, Markdown as a page, images, PDFs and film as themselves.
+
+<p align="center">
+  <img src="website/media/files.gif" alt="Browsing folders from the folder pill, opening a CSV file as a table and a Markdown file as a page" width="840">
+</p>
+
+<table>
+  <tr>
+    <td><img src="website/media/markdown.png" alt="A Markdown file shown as a formatted page"></td>
+    <td><img src="website/media/csv.png" alt="A CSV file shown as a table"></td>
+  </tr>
+  <tr>
+    <td><img src="website/media/photo.png" alt="A photo shown in the viewer"></td>
+    <td><img src="website/media/vim.png" alt="vim running full screen in a tab"></td>
+  </tr>
+</table>
+
+### The same on your servers
+
+<kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> opens a tab on another machine over ssh. Swiftty offers to copy its small
+backend there, and from then on the server gets the same prompt, blocks and completions as your Mac.
+
+<p align="center">
+  <img src="website/media/remote.gif" alt="Opening a tab on a server: picking the host, installing the backend, running commands in blocks" width="840">
+</p>
+
+## Why?
+
+I never liked text UIs. Drawing an interface out of characters made sense when characters were all a screen
+could show. Today we can make real GPU calls, and yet when I looked at my customized zsh inside Ghostty, all of
+it (the prompt, the completions, the conda environment, the current folder) was still "drawn" with text.
+
+**Why not draw a proper UI?** Warp does, and I liked that a lot: text editing that works like in the rest of
+the system, real scrolling. But underneath, it still runs zsh, and has to steer it with escape sequences and
+wrappers. That made me ask a more basic question.
+
+**Why do we have a shell at all?** Because we need a way to run the programs on our computer. It is text-based
+for historical reasons: it comes from a time before desktops. At its core, a shell is just a program that
+launches other programs.
+
+**zsh is really two things in one.** There is the logic, which starts your commands, and there is the text
+frontend we all know. Alternative terminals replace the window around zsh, but keep that same old frontend.
+
+**Swiftty replaces both.** It is your terminal emulator and your shell in one app. The part that runs
+commands and the part you look at were designed together, with native macOS controls, so it can do cleanly
+what is awkward to bolt onto a stream of text.
+
+This is one person's opinion, formed in less time programming than many of you have spent, so I may well be
+wrong. I would love to hear what you think, about the idea and about Swiftty:
+[open an issue](https://github.com/HonzaKubita/Swiftty/issues), or for a longer chat find me on Discord as `qb1t`.
+
+> [!WARNING]
+> Swiftty is a personal experiment that I build in my free time, and it is vibe-coded. It comes with no
+> warranty, and I don't recommend it as your main shell or for anything you depend on.
 
 ## Features
 
@@ -145,9 +210,6 @@ The first time you open a tab on a host:
 From then on, tabs on that host open straight into Swiftty's prompt and reuse the connection. If you decline, or the
 machine is not Linux or macOS on Intel or ARM, the tab is plain ssh with the server's own shell.
 
-> [!WARNING]
-> Tabs on servers are new. They have been tried against a stand-in on a Mac, not yet against real servers.
-
 Programs belong to their tab: closing a tab, a window, or Swiftty ends them. Swiftty asks first when a command is still running.
 
 ## How it is built
@@ -158,7 +220,8 @@ Swiftty is two programs:
 - **The backend** (Go, in `backend/`) is the shell: it keeps a tab's folder and variables, reads command lines,
   starts programs on pseudo-terminals, hands lines to zsh, and lists files for completion.
 
-Each tab has its own backend. On this Mac it is a child process of the app; on a server it is started through ssh.
+On this Mac each tab has its own backend, a child process of the app; on a server one backend, started through
+ssh, serves every tab there over a single connection.
 Each command gets a terminal of its own (Ghostty's engine), shown live while the program runs and read as text into
 the command's block when it ends, so nothing one program does to its terminal reaches the next.
 Either way the two talk over the backend's standard input and output, in small length-prefixed messages described

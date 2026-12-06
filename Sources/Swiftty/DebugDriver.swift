@@ -11,6 +11,7 @@ import AppKit
 ///     press Save          click the button (or segment) with that title, in any window
 ///     dump                write the buttons and texts on screen to the error output
 ///     mark NAME           write "MARK NAME" (something outside can wait for it, then take a picture)
+///     frame X Y W H       move the front window there (screen points, counted from the bottom left)
 ///
 /// What happens is read from the outside: the error output, files, pictures of the window.
 @MainActor
@@ -51,6 +52,9 @@ enum DebugDriver {
                     if numbers.count == 2 { click(x: numbers[0], y: numbers[1]) }
                 case "mark":
                     log("MARK \(rest)")
+                case "frame":
+                    let n = rest.split(separator: " ").compactMap { Double($0) }
+                    if n.count == 4 { (NSApp.keyWindow ?? NSApp.mainWindow)?.setFrame(NSRect(x: n[0], y: n[1], width: n[2], height: n[3]), display: true) }
                 default:
                     log("UNKNOWN STEP \(step)")
                 }
