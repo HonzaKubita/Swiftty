@@ -412,20 +412,27 @@ public final class TerminalView: MTKView, MTKViewDelegate {
 // MARK: - Rows written so far
 
 extension TerminalEngine {
-    /// How many of the terminal's rows the program has written to: those down to the
-    /// cursor's, less the cursor's own row while nothing is on it (the cursor waits at its
-    /// start, and its cells are blank), unless it is all there is.
+    /// How many of the terminal's rows the program has written to: those down to the last
+    /// one that holds anything, or to the cursor's when that is further down (less the
+    /// cursor's own row while nothing is on it: the cursor waits at its start, and its cells
+    /// are blank), unless it is all there is. A program that goes back up to write over
+    /// what it printed (progress of several lines) still has all of it counted.
     ///
-    /// It is asked of the terminal itself (where its cursor is and, when that is the start
-    /// of a row, what the row's cells hold), not of a frame: no frame is made or used up
-    /// for it.
+    /// It is asked of the terminal itself (where its cursor is and what its rows' cells
+    /// hold), not of a frame: no frame is made or used up for it. And it is what the
+    /// terminal holds now, not the most it ever held: a cleared screen counts as cleared.
     public var writtenRows: Int? {
         guard let terminal else { return nil }
         var row: UInt16 = 0, column: UInt16 = 0
         guard ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &row) == GHOSTTY_SUCCESS,
               ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X, &column) == GHOSTTY_SUCCESS else { return nil }
         var last = Int(row)
-        if last > 0, column == 0, isBlank(row: last) { last -= 1 }
+        // Anything below the cursor: the program wrote there and came back up.
+        if let below = (last + 1..<max(rows, last + 1)).last(where: { !isBlank(row: $0) }) {
+            last = below
+        } else if last > 0, column == 0, isBlank(row: last) {
+            last -= 1
+        }
         return last + 1
     }
 

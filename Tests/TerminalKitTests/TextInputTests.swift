@@ -440,3 +440,32 @@ struct MarkedTextTests {
         #expect(frame.layout(of: MarkedText(text: "´")) == nil)
     }
 }
+
+/// How many rows a live block shows: those the program has written to.
+@MainActor @Suite struct WrittenRowsTests {
+    private func rows(after text: String) throws -> Int? {
+        let engine = try TerminalEngine(columns: 20, rows: 10)
+        engine.write(Data(text.utf8))
+        return engine.writtenRows
+    }
+
+    @Test func theRowsDownToTheCursor() throws {
+        #expect(try rows(after: "") == 1)
+        #expect(try rows(after: "one") == 1)
+        // The cursor waits at the start of the next row: that row isn't counted yet.
+        #expect(try rows(after: "one\r\ntwo\r\n") == 2)
+        #expect(try rows(after: "one\r\ntwo\r\nthr") == 3)
+    }
+
+    @Test func aProgramThatGoesBackUpKeepsWhatItPrintedBelow() throws {
+        // Progress of several lines: four printed, then up three to write the first again.
+        #expect(try rows(after: "a\r\nb\r\nc\r\nd\u{1b}[3A\rA") == 4)
+        // Up from the blank row after the last line, too.
+        #expect(try rows(after: "a\r\nb\r\nc\r\n\u{1b}[3A") == 3)
+    }
+
+    @Test func whatWasErasedIsNotCounted() throws {
+        #expect(try rows(after: "a\r\nb\r\nc\r\nd\u{1b}[3A\u{1b}[J") == 1)
+        #expect(try rows(after: "a\r\nb\r\nc\u{1b}[2J\u{1b}[H") == 1)
+    }
+}
