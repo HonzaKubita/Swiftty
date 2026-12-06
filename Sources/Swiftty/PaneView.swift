@@ -17,24 +17,21 @@ struct PaneView: View {
     @State private var controller: PromptController?
     @State private var barHeight: CGFloat = 70
     @State private var size: CGSize = .zero
-    @State private var gutter = ScrollerGutter()
 
     var body: some View {
         ZStack(alignment: .bottom) {
             switch pane.displayMode {
             case .blocks:
-                BlockList(pane: pane, bottomInset: barHeight + BlockList.spacing, gutter: gutter)
+                BlockList(pane: pane, bottomInset: barHeight + BlockList.spacing)
             case .terminal:
                 TerminalHost(pane: pane)
             }
 
             if pane.status != .live && pane.status != .starting {
                 ConnectionBar(pane: pane)
-                    .modifier(ScrollerGutterPadding(gutter: gutter, applies: pane.displayMode == .blocks))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
             } else if pane.usesNativePrompt, let controller {
                 PromptBar(pane: pane, controller: controller)
-                    .modifier(ScrollerGutterPadding(gutter: gutter, applies: pane.displayMode == .blocks))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -66,7 +63,6 @@ struct PaneView: View {
 struct BlockList: View {
     let pane: PaneModel
     let bottomInset: CGFloat
-    let gutter: ScrollerGutter
     @State private var position = ScrollPosition(edge: .bottom)
 
     /// Space between blocks, and between the newest block and the prompt.
@@ -87,11 +83,14 @@ struct BlockList: View {
             .padding(.horizontal, 12)
             .padding(.top, 12)
             .animation(.snappy(duration: 0.25), value: pane.blocks.map(\.id))
+            .background(OverlayScrollers())
         }
         .scrollIndicators(.automatic)
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(.bottom, for: .sizeChanges)
         .contentMargins(.bottom, bottomInset, for: .scrollContent)
+        // The scroll bar ends where the prompt begins.
+        .contentMargins(.bottom, bottomInset, for: .scrollIndicators)
         .scrollPosition($position)
         .onChange(of: pane.blocks.last?.id) {
             // A command ended: its live rows gave way to a card of another height, and the
@@ -103,38 +102,41 @@ struct BlockList: View {
                 position.scrollTo(edge: .bottom)
             }
         }
-        .background {
-            // The list's own width, from outside it: nothing in the scroll view depends on
-            // the measurement, so taking it can't disturb where the list is scrolled to.
-            Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gutter.listWidth = $0 }
-        }
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.width } action: { _, width in
-            // After this pass, not in it: the list is still settling at its bottom edge.
-            DispatchQueue.main.async { gutter.contentWidth = width }
-        }
     }
 }
 
-/// What an always-visible scroll bar takes from the block list's right side. The bar at the
-/// bottom gives up the same, so it lines up with the blocks and leaves the scroll bar
-/// uncovered. Kept apart from the views' own state so that only the bar follows it.
-@Observable @MainActor
-final class ScrollerGutter {
-    var listWidth: CGFloat = 0
-    var contentWidth: CGFloat = 0
+/// Makes the scroll view around it draw its scroll bar over the content, whatever the
+/// system setting. A scroll bar that takes room of its own ("Show scroll bars: Always", or
+/// a mouse plugged in) appears when the blocks first outgrow the window and goes when they
+/// are cleared, and every time the blocks would get narrower or wider. The prompt below
+/// the list has a fixed width, so the two only stay in line if the list's width can't change.
+private struct OverlayScrollers: NSViewRepresentable {
+    func makeNSView(context: Context) -> Marker { Marker() }
+    func updateNSView(_ view: Marker, context: Context) { view.apply() }
 
-    var width: CGFloat {
-        guard listWidth > 0, contentWidth > 0 else { return 0 }
-        return max(0, listWidth - contentWidth)
-    }
-}
+    final class Marker: NSView {
+        private var observing = false
 
-struct ScrollerGutterPadding: ViewModifier {
-    let gutter: ScrollerGutter
-    let applies: Bool
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+            if window != nil, !observing {
+                // The scroll view takes the system's style again when the setting changes
+                // (or a mouse is plugged in): put ours back once it has.
+                observing = true
+                NotificationCenter.default.addObserver(self, selector: #selector(styleChanged),
+                                                       name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+            }
+        }
 
-    func body(content: Content) -> some View {
-        content.padding(.trailing, applies ? gutter.width : 0)
+        @objc private func styleChanged() {
+            DispatchQueue.main.async { [weak self] in self?.apply() }
+        }
+
+        func apply() {
+            guard let scrollView = enclosingScrollView, scrollView.scrollerStyle != .overlay else { return }
+            scrollView.scrollerStyle = .overlay
+        }
     }
 }
 

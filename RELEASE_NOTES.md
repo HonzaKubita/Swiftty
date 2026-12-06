@@ -5,6 +5,12 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.5.1
+
+### Fixed
+
+- **The prompt and the blocks keep their width.** With a mouse plugged in (or scroll bars set to always show), the blocks got narrower the moment they outgrew the window, and the prompt jumped after them. The scroll bar now sits over the list and takes no room.
+
 ## 0.5.0
 
 ### Fixed
