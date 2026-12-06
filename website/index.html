@@ -54,20 +54,21 @@
   .show video, .show img { display: block; width: 100%; height: auto; border-radius: 22px; }
   .show .media { margin-top: 32px; }
   .grid { margin-top: 32px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-  .grid img { cursor: zoom-in; }
-  .grid img:focus-visible { outline: 3px solid #f05a33; outline-offset: 3px; }
-  /* A picture opened big: a copy of it grows from where the small one sits. */
+  /* A picture or film opened big: it grows from where it sits, and stays the same element. */
+  .zoomable {
+    cursor: zoom-in; -webkit-user-drag: none; user-select: none; -webkit-user-select: none;
+    transition: transform .38s cubic-bezier(.2, .8, .2, 1), border-radius .38s cubic-bezier(.2, .8, .2, 1);
+  }
+  .zoomable:focus-visible { outline: 3px solid #f05a33; outline-offset: 3px; }
+  .zoomable.lifted { position: relative; z-index: 11; }
+  .zoomable.big { cursor: zoom-out; }
   .zoom-shade {
-    position: fixed; inset: 0; z-index: 10; background: rgba(250, 248, 245, .9);
+    position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; background: rgba(250, 248, 245, .9);
     -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
     opacity: 0; transition: opacity .3s ease; cursor: zoom-out;
   }
   .zoom-shade.on { opacity: 1; }
-  .zoom-copy {
-    position: fixed; z-index: 11; margin: 0; max-width: none; transform-origin: 0 0; cursor: zoom-out;
-    border-radius: 22px; transition: transform .38s cubic-bezier(.2, .8, .2, 1); will-change: transform;
-  }
-  @media (prefers-reduced-motion: reduce) { .zoom-shade, .zoom-copy { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .zoomable, .zoom-shade { transition: none; } }
   .grid figcaption { margin-top: 10px; font-size: 14px; color: #9a928a; }
   .why { max-width: 660px; margin: 0 auto; padding: 72px 0 24px; }
   .why h2 { text-align: center; margin-bottom: 28px; }
@@ -152,49 +153,64 @@
 <script>
   // The scroll hint fades once you have started scrolling.
   addEventListener('scroll', () => document.getElementById('more').classList.toggle('gone', scrollY > 40), { passive: true });
-  // A click on a picture opens it big, growing out of its place; a click, Esc or scrolling puts it back.
+  // A click on a picture or a film opens it big, growing out of its place; a click, Esc or
+  // scrolling on puts it back. The element itself is moved (no copy), so a film keeps playing.
   (() => {
     let open = null;
+    const still = matchMedia('(prefers-reduced-motion: reduce)');
     const close = () => {
       if (!open) return;
-      const { img, copy, shade } = open;
+      const { el, shade } = open;
       open = null;
-      const done = () => { copy.remove(); shade.remove(); img.style.visibility = ''; };
       shade.classList.remove('on');
-      copy.style.transform = 'none';
-      if (matchMedia('(prefers-reduced-motion: reduce)').matches) done();
-      else { copy.addEventListener('transitionend', done, { once: true }); setTimeout(done, 500); }
+      el.classList.remove('big');
+      el.style.transform = el.style.borderRadius = '';
+      let finished = false;
+      const done = () => {
+        if (finished || open?.el === el) return;
+        finished = true;
+        shade.remove();
+        el.classList.remove('lifted');
+      };
+      if (still.matches) done();
+      else { el.addEventListener('transitionend', done, { once: true }); setTimeout(done, 450); }
     };
-    const show = img => {
+    const show = el => {
       if (open) return;
-      const r = img.getBoundingClientRect(), gap = Math.min(innerWidth, innerHeight) < 700 ? 12 : 40;
-      const scale = Math.min((innerWidth - 2 * gap) / r.width, (innerHeight - 2 * gap) / r.height, img.naturalWidth / r.width);
+      const r = el.getBoundingClientRect(), gap = Math.min(innerWidth, innerHeight) < 700 ? 12 : 40;
+      const natural = el.naturalWidth || el.videoWidth || r.width;
+      const scale = Math.min((innerWidth - 2 * gap) / r.width, (innerHeight - 2 * gap) / r.height, natural / r.width);
       if (scale <= 1.05) return;   // already as big as it gets (a phone)
       const shade = document.createElement('div');
       shade.className = 'zoom-shade';
-      const copy = img.cloneNode();
-      copy.className = 'zoom-copy';
-      copy.removeAttribute('loading'); copy.removeAttribute('tabindex');
-      Object.assign(copy.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px',
-                                  borderRadius: 22 / scale + 'px' });
-      document.body.append(shade, copy);
-      img.style.visibility = 'hidden';
-      open = { img, copy, shade };
-      const x = (innerWidth - r.width * scale) / 2 - r.left, y = (innerHeight - r.height * scale) / 2 - r.top;
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        shade.classList.add('on');
-        copy.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-      }));
-      shade.onclick = copy.onclick = close;
+      document.body.append(shade);
+      el.classList.add('lifted');
+      // Where it is now has to be drawn once before it can move from there.
+      void el.offsetWidth; void shade.offsetWidth;
+      const x = innerWidth / 2 - (r.left + r.width / 2), y = innerHeight / 2 - (r.top + r.height / 2);
+      el.classList.add('big');
+      el.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+      // The corners are scaled with the rest: counter that, so they look the same all the way.
+      el.style.borderRadius = parseFloat(getComputedStyle(el).borderRadius) / scale + 'px';
+      shade.classList.add('on');
+      shade.addEventListener('click', close);
+      open = { el, shade, at: scrollY };
     };
-    for (const img of document.querySelectorAll('.grid img')) {
-      img.tabIndex = 0;
-      img.setAttribute('role', 'button');
-      img.addEventListener('click', () => show(img));
-      img.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open ? close() : show(img); } });
+    for (const el of document.querySelectorAll('.show img, .show video')) {
+      el.classList.add('zoomable');
+      el.tabIndex = 0;
+      el.draggable = false;
+      el.setAttribute('role', 'button');
+      // No focus (and no scrolling to it), no dragging the picture away: just the click.
+      el.addEventListener('mousedown', e => e.preventDefault());
+      el.addEventListener('click', () => (open?.el === el ? close() : show(el)));
+      el.addEventListener('keydown', e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open?.el === el ? close() : show(el); }
+      });
     }
     addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
-    addEventListener('scroll', close, { passive: true });
+    // A scroll still coasting from before the click doesn't count; scrolling on does.
+    addEventListener('scroll', () => { if (open && Math.abs(scrollY - open.at) > 60) close(); }, { passive: true });
     addEventListener('resize', close);
   })();
 
