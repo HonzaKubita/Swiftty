@@ -54,21 +54,19 @@
   .show video, .show img { display: block; width: 100%; height: auto; border-radius: 22px; }
   .show .media { margin-top: 32px; }
   .grid { margin-top: 32px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-  /* A picture or film opened big: it grows from where it sits, and stays the same element. */
-  .zoomable {
-    cursor: zoom-in; -webkit-user-drag: none; user-select: none; -webkit-user-select: none;
-    transition: transform .38s cubic-bezier(.2, .8, .2, 1), border-radius .38s cubic-bezier(.2, .8, .2, 1);
-  }
+  /* A picture or film opened big. It is laid out at its big size (so it is drawn sharp) and
+     starts out scaled down onto the place it came from; a spacer keeps that place for it. */
+  .zoomable { cursor: zoom-in; -webkit-user-drag: none; user-select: none; -webkit-user-select: none; }
   .zoomable:focus-visible { outline: 3px solid #f05a33; outline-offset: 3px; }
-  .zoomable.lifted { position: relative; z-index: 11; }
-  .zoomable.big { cursor: zoom-out; }
+  .show .zoomable.lifted { position: fixed; z-index: 11; margin: 0; max-width: none; transform-origin: 0 0; cursor: zoom-out; }
+  .zoomable.moving { transition: transform .38s cubic-bezier(.2, .8, .2, 1), border-radius .38s cubic-bezier(.2, .8, .2, 1); }
   .zoom-shade {
     position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 10; background: rgba(250, 248, 245, .9);
     -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
     opacity: 0; transition: opacity .3s ease; cursor: zoom-out;
   }
   .zoom-shade.on { opacity: 1; }
-  @media (prefers-reduced-motion: reduce) { .zoomable, .zoom-shade { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .zoomable.moving, .zoom-shade { transition: none; } }
   .grid figcaption { margin-top: 10px; font-size: 14px; color: #9a928a; }
   .why { max-width: 660px; margin: 0 auto; padding: 72px 0 24px; }
   .why h2 { text-align: center; margin-bottom: 28px; }
@@ -118,10 +116,10 @@
     <p>Click the folder pill to walk through folders like in Finder. A file opens in the built-in viewer: CSV as a table, Markdown as a page, images and PDFs as themselves.</p>
     <div class="media"><video src="media/files.mp4" poster="media/files.jpg" width="1680" height="1200" autoplay muted loop playsinline preload="metadata" aria-label="Browsing folders from the folder pill, opening a CSV file as a table and a Markdown file as a page"></video></div>
     <div class="grid">
-      <figure><img src="media/markdown.png" width="1680" height="1200" loading="lazy" alt="A Markdown file shown as a formatted page"><figcaption>Markdown as a page</figcaption></figure>
-      <figure><img src="media/csv.png" width="1680" height="1200" loading="lazy" alt="A CSV file shown as a table"><figcaption>CSV as a table you can sort</figcaption></figure>
-      <figure><img src="media/photo.png" width="1680" height="1200" loading="lazy" alt="A photo shown in the viewer"><figcaption>Images, PDFs, film and sound</figcaption></figure>
-      <figure><img src="media/vim.png" width="1680" height="1200" loading="lazy" alt="vim running full screen in a tab"><figcaption>Full-screen programs still get a real terminal</figcaption></figure>
+      <figure><img src="media/markdown.png" width="2240" height="1600" loading="lazy" alt="A Markdown file shown as a formatted page"><figcaption>Markdown as a page</figcaption></figure>
+      <figure><img src="media/csv.png" width="2240" height="1600" loading="lazy" alt="A CSV file shown as a table"><figcaption>CSV as a table you can sort</figcaption></figure>
+      <figure><img src="media/photo.png" width="2240" height="1600" loading="lazy" alt="A photo shown in the viewer"><figcaption>Images, PDFs, film and sound</figcaption></figure>
+      <figure><img src="media/vim.png" width="2240" height="1600" loading="lazy" alt="vim running full screen in a tab"><figcaption>Full-screen programs still get a real terminal</figcaption></figure>
     </div>
   </section>
 
@@ -158,43 +156,55 @@
   (() => {
     let open = null;
     const still = matchMedia('(prefers-reduced-motion: reduce)');
+    // The transform that puts the big element back onto its small place, and the corner that goes with it.
+    const small = o => {
+      const r = o.spacer.getBoundingClientRect();
+      return { transform: `translate(${r.left - o.left}px, ${r.top - o.top}px) scale(${1 / o.scale})`, radius: o.radius * o.scale + 'px' };
+    };
+    const settle = o => {
+      if (o.settled) return;
+      o.settled = true;
+      o.shade.remove();
+      o.spacer.remove();
+      o.el.classList.remove('lifted', 'moving');
+      o.el.removeAttribute('style');
+    };
     const close = () => {
       if (!open) return;
-      const { el, shade } = open;
+      const o = open;
       open = null;
-      shade.classList.remove('on');
-      el.classList.remove('big');
-      el.style.transform = el.style.borderRadius = '';
-      let finished = false;
-      const done = () => {
-        if (finished || open?.el === el) return;
-        finished = true;
-        shade.remove();
-        el.classList.remove('lifted');
-      };
-      if (still.matches) done();
-      else { el.addEventListener('transitionend', done, { once: true }); setTimeout(done, 450); }
+      o.shade.classList.remove('on');
+      const to = small(o);
+      o.el.style.transform = to.transform;
+      o.el.style.borderRadius = to.radius;
+      if (still.matches) settle(o);
+      else { o.el.addEventListener('transitionend', () => settle(o), { once: true }); setTimeout(() => settle(o), 450); }
     };
     const show = el => {
-      if (open) return;
+      if (open || el.classList.contains('lifted')) return;
       const r = el.getBoundingClientRect(), gap = Math.min(innerWidth, innerHeight) < 700 ? 12 : 40;
-      const natural = el.naturalWidth || el.videoWidth || r.width;
+      const natural = el.naturalWidth || el.videoWidth || +el.getAttribute('width') || r.width;   // the attribute, while it still loads
       const scale = Math.min((innerWidth - 2 * gap) / r.width, (innerHeight - 2 * gap) / r.height, natural / r.width);
       if (scale <= 1.05) return;   // already as big as it gets (a phone)
-      const shade = document.createElement('div');
-      shade.className = 'zoom-shade';
-      document.body.append(shade);
+      const o = { el, scale, at: scrollY, radius: parseFloat(getComputedStyle(el).borderRadius) || 0,
+                  left: (innerWidth - r.width * scale) / 2, top: (innerHeight - r.height * scale) / 2,
+                  shade: document.createElement('div'), spacer: document.createElement('div') };
+      o.shade.className = 'zoom-shade';
+      o.spacer.style.height = r.height + 'px';
+      el.before(o.spacer);
+      document.body.append(o.shade);
+      // Big from the first frame, but drawn where the small one was.
+      const from = small(o);
       el.classList.add('lifted');
-      // Where it is now has to be drawn once before it can move from there.
-      void el.offsetWidth; void shade.offsetWidth;
-      const x = innerWidth / 2 - (r.left + r.width / 2), y = innerHeight / 2 - (r.top + r.height / 2);
-      el.classList.add('big');
-      el.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-      // The corners are scaled with the rest: counter that, so they look the same all the way.
-      el.style.borderRadius = parseFloat(getComputedStyle(el).borderRadius) / scale + 'px';
-      shade.classList.add('on');
-      shade.addEventListener('click', close);
-      open = { el, shade, at: scrollY };
+      Object.assign(el.style, { left: o.left + 'px', top: o.top + 'px', width: r.width * scale + 'px', height: r.height * scale + 'px',
+                                transform: from.transform, borderRadius: from.radius });
+      void el.offsetWidth; void o.shade.offsetWidth;   // that has to be drawn once before it can move from there
+      el.classList.add('moving');
+      el.style.transform = 'none';
+      el.style.borderRadius = o.radius + 'px';
+      o.shade.classList.add('on');
+      o.shade.addEventListener('click', close);
+      open = o;
     };
     for (const el of document.querySelectorAll('.show img, .show video')) {
       el.classList.add('zoomable');
