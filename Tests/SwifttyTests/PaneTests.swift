@@ -77,7 +77,7 @@ import Testing
                 },
                 shell: { ShellSnapshot(cwd: "/work", home: "/home/me", isLocal: true, lastExitCode: nil, environment: [:]) },
                 files: { .local },
-                engine: { CompletionEngine(specs: []) },
+                engine: { CompletionEngine(specs: [CommandSpec("deploy", hints: [ArgumentHint("target")])]) },
                 clear: { self.cleared += 1 })
         }
 
@@ -155,6 +155,54 @@ import Testing
         #expect(controller.perform(down, in: view) && controller.text == "dra" && controller.caretAtEnd)
         // With nothing brought up, ↓ is the text view's (it moves the caret).
         #expect(!controller.perform(down, in: view))
+    }
+
+    @Test func olderCommandsAreListedWhileGoingThroughThem() {
+        history.add("first")
+        history.add("second\nline")
+        let (controller, view) = prompt()
+        let escape = #selector(NSResponder.cancelOperation(_:))
+        type("dra", into: view)
+        // ↑ lists every command, oldest first, with the one on the line highlighted.
+        #expect(controller.perform(up, in: view) && controller.isShowingCompletions && controller.listing == .history)
+        #expect(controller.items.map(\.display) == ["first", "second ↵ line"] && controller.selection == 1)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        #expect(controller.perform(up, in: view) && controller.selection == 0 && controller.text == "first")
+        // Escape: the list goes, and what was being typed is back.
+        #expect(controller.perform(escape, in: view) && !controller.isShowingCompletions && controller.text == "dra")
+        // A click on a row puts its command on the line; ↑ goes on from there.
+        #expect(controller.perform(up, in: view))
+        controller.pick(1)
+        #expect(controller.text == "second\nline" && !controller.isShowingCompletions)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        #expect(controller.perform(up, in: view) && controller.text == "first")
+        // Typing makes the line the person's own: the list goes.
+        type(" --flag", into: view)
+        #expect(!controller.isShowingCompletions && controller.listing == .completions)
+        // Return runs the command on the line, whatever is highlighted.
+        #expect(controller.perform(up, in: view) && controller.perform(returnKey, in: view))
+        #expect(shell.submitted.map(\.text) == ["second\nline"] && !controller.isShowingCompletions)
+    }
+
+    @Test func anOlderCommandsArgumentsAreNotHintedAtUntilItIsEdited() {
+        history.add("deploy ")
+        let (controller, view) = prompt()
+        type("deploy ", into: view)
+        #expect(controller.argumentHelp?.placeholder == "‹target›")
+        // Going through older commands: the list is what is read, no hint is shown with it.
+        view.insertText("", replacementRange: NSRange(location: 0, length: 7))
+        #expect(controller.perform(up, in: view) && controller.text == "deploy " && controller.argumentHelp == nil)
+        // Moving the caret in it isn't editing it.
+        view.setSelectedRange(NSRange(location: 6, length: 0))
+        #expect(controller.argumentHelp == nil)
+        // Editing it is: the hint is back.
+        view.setSelectedRange(NSRange(location: 7, length: 0))
+        type("s", into: view)
+        #expect(controller.argumentHelp?.placeholder == "‹target›")
+        // And so is the line the person had, once ↓ or Escape brings it back.
+        view.insertText("", replacementRange: NSRange(location: 7, length: 1))
+        #expect(controller.perform(up, in: view) && controller.argumentHelp == nil)
+        #expect(controller.perform(down, in: view) && controller.text == "deploy " && controller.argumentHelp != nil)
     }
 
     @Test func typingMakesABrowsedLineThePersonsOwn() {

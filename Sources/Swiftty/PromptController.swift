@@ -1,8 +1,8 @@
 import AppKit
 import Observation
 
-/// One pane's command line: its text and the way back from what was typed, the completion
-/// list, the grey suggestion, and where in the history ↑ has got to.
+/// One pane's command line: its text and the way back from what was typed, the list above
+/// it (completions, or the older commands ↑ goes through), the grey suggestion.
 ///
 /// The pane owns it, so all of that outlasts the views: a tab that is switched away from
 /// and back shows its line as it was left. The text view is built around `storage` and
@@ -34,12 +34,23 @@ final class PromptController: NSObject {
         var answer = 0
     }
 
+    /// What the list above the line holds.
+    enum Listing {
+        /// What the word at the caret can be completed to.
+        case completions
+        /// The commands that were run, oldest first, the one ↑ has got to highlighted.
+        case history
+    }
+
     private(set) var items: [Completion] = []
-    /// The highlighted completion. Nothing is highlighted until Tab (or ↓) picks one.
+    /// The highlighted row. Of completions none is until Tab (or ↓) picks one; of older
+    /// commands it is the one on the line.
     var selection: Int?
     private(set) var isShowingCompletions = false
+    private(set) var listing = Listing.completions
     private(set) var suggestion: String?
-    /// Caret x position in the prompt view, for anchoring the completion list.
+    /// Where in the prompt view the list starts: at the caret for completions, at the
+    /// line's start for older commands.
     private(set) var caretX: CGFloat = 0
     /// How the typed line will run (which program, a builtin, zsh, or not at all).
     private(set) var plan = ShellPlan()
@@ -136,7 +147,9 @@ final class PromptController: NSObject {
 
     /// The caret moved (or the text changed): the hint follows it.
     private func refreshArgumentHelp() {
-        let help = tab.engine().argumentHelp(text: storage.string, caret: caret)
+        // Not for a command ↑ brought up, until it is edited: the list of older commands
+        // is what is being read then.
+        let help = historyIndex == nil ? tab.engine().argumentHelp(text: storage.string, caret: caret) : nil
         if help != argumentHelp { argumentHelp = help }
     }
 
@@ -211,13 +224,13 @@ final class PromptController: NSObject {
             if completionKey(.up) { return true }
             guard isOnFirstLine, let older = olderCommand() else { return false }
             if historyDraft == nil { historyDraft = storage.string }
-            replaceText(older)
+            browse(to: older)
             return true
         case #selector(NSResponder.moveDown(_:)):
             if completionKey(.down) { return true }
             guard isOnLastLine, let draft = historyDraft else { return false }
             if let newer = newerCommand() {
-                replaceText(newer)
+                browse(to: newer)
             } else {
                 setText(draft)
             }
@@ -252,6 +265,22 @@ final class PromptController: NSObject {
 
     /// A key the completion list may have a use for. True when it did.
     private func completionKey(_ key: CompletionKey) -> Bool {
+        if listing == .history, isShowingCompletions {
+            switch key {
+            case .up, .down, .accept:
+                // ↑ and ↓ go on through the commands, and Return runs the one on the line.
+                return false
+            case .tab:
+                // The command on the line is completed as a typed one would be.
+                dismiss()
+            case .backtab:
+                return true
+            case .dismiss:
+                // Back to what was on the line before ↑.
+                setText(historyDraft ?? "")
+                return true
+            }
+        }
         switch key {
         case .tab:
             if isShowingCompletions, !items.isEmpty {
@@ -308,6 +337,21 @@ final class PromptController: NSObject {
         return entries[current + 1]
     }
 
+    /// Put the command ↑ or ↓ got to on the line, and list it among the others: the list
+    /// is the one completions come up in, with the commands in the order they were run,
+    /// so the newest is nearest the line and ↑ goes up through them.
+    private func browse(to command: String) {
+        replaceText(command)
+        items = history.entries.map {
+            Completion(display: $0.replacingOccurrences(of: "\n", with: " ↵ "), replacement: $0,
+                       kind: .symbol("clock.arrow.circlepath"))
+        }
+        selection = historyIndex
+        caretX = 0
+        listing = .history
+        isShowingCompletions = true
+    }
+
     // MARK: Completions
 
     func refreshCompletions(selectFirst: Bool = false) {
@@ -329,6 +373,7 @@ final class PromptController: NSObject {
                 return
             }
             self.tokenRange = result.range
+            self.listing = .completions
             self.items = result.items
             self.selection = selectFirst && !result.items.isEmpty ? 0 : nil
             self.caretX = self.view?.caretRect.minX ?? 0
@@ -355,9 +400,23 @@ final class PromptController: NSObject {
         view.didChangeText()
     }
 
+    /// A click on a row: the completion is put in; the older command is put on the line.
+    func pick(_ index: Int) {
+        guard items.indices.contains(index) else { return }
+        switch listing {
+        case .completions:
+            apply(items[index])
+        case .history:
+            // ↑ and ↓ go on from it.
+            historyIndex = index
+            replaceText(items[index].replacement)
+        }
+    }
+
     func dismiss() {
         completionTask?.cancel()
         isShowingCompletions = false
+        listing = .completions
         items = []
         selection = nil
     }
@@ -389,6 +448,7 @@ extension PromptController: @MainActor NSTextViewDelegate {
         historyIndex = nil
         historyDraft = nil
         dismissedByUser = false
+        if listing == .history { dismiss() }
         lineChanged()
         // Arguments complete as you type (after "cd " the folders show up); the command
         // name itself only when the list is already open.

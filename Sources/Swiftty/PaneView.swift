@@ -467,13 +467,16 @@ struct PromptBar: View {
             GeometryReader { bar in
                 if controller.isShowingCompletions, let field {
                     // Above the bar, starting at the caret, kept inside the bar's width.
+                    let width = min(CompletionList.width(of: controller.listing), bar.size.width)
                     let wanted = bar[field].minX + controller.caretX - CompletionList.lead
-                    let x = min(max(0, wanted), max(0, bar.size.width - CompletionList.width))
+                    let x = min(max(0, wanted), bar.size.width - width)
                     let gap = CompletionList.gap
                     // (Laid over the bar's own area, so the list takes no room of its own:
                     // its bottom edge is put a little above the bar's top one.)
                     Color.clear.overlay(alignment: .topLeading) {
-                        CompletionList(controller: controller)
+                        CompletionList(controller: controller, width: width)
+                            // (Older commands are another list, which starts at its end.)
+                            .id(controller.listing)
                             .alignmentGuide(.leading) { _ in -x }
                             .alignmentGuide(.top) { $0[.bottom] + gap }
                             .transition(.scale(scale: 0.96, anchor: .bottomLeading).combined(with: .opacity))
@@ -903,11 +906,19 @@ struct RunningRow: View {
     }
 }
 
-/// The completion list: a glass panel anchored at the caret.
+/// The list above the command line, a glass panel: completions, starting at the caret, or
+/// the older commands ↑ goes through, starting where the line does.
 struct CompletionList: View {
     let controller: PromptController
+    let width: CGFloat
 
-    static let width: CGFloat = 340
+    /// How wide the list would like to be: a command is longer than a word of one.
+    static func width(of listing: PromptController.Listing) -> CGFloat {
+        switch listing {
+        case .completions: 340
+        case .history: 560
+        }
+    }
     /// The room between the list and the bar it sits above.
     static let gap: CGFloat = 8
     /// How far left of the caret the list starts: its rows' contents then begin at the caret.
@@ -929,18 +940,20 @@ struct CompletionList: View {
                             .id(i)
                             .transaction { $0.animation = nil }
                             .contentShape(Rectangle())
-                            .onTapGesture { controller.apply(item) }
+                            .onTapGesture { controller.pick(i) }
                     }
                 }
                 .padding(Self.padding)
             }
             .scrollIndicators(.never)
+            // The newest command is the last row, and the one ↑ brings up first.
+            .defaultScrollAnchor(controller.listing == .history ? .bottom : .top)
             .onChange(of: controller.selection) { _, i in
                 guard let i else { return }
                 withAnimation(.snappy(duration: 0.15)) { proxy.scrollTo(i, anchor: .center) }
             }
         }
-        .frame(width: Self.width, height: height)
+        .frame(width: width, height: height)
         .glassEffect(.regular, in: .rect(cornerRadius: 12))
     }
 }
