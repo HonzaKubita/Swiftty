@@ -260,12 +260,10 @@ import Testing
 }
 
 @Suite struct DockPresenceTests {
-    @Test func theDockIconGoesOnlyWithNoWindowsAndBothSettingsOn() {
-        #expect(AppModel.hidesDockIcon(windowCount: 0, quickTerminalEnabled: true, hideDockWithoutWindows: true))
-        #expect(!AppModel.hidesDockIcon(windowCount: 1, quickTerminalEnabled: true, hideDockWithoutWindows: true))
-        // Without the Quick Terminal's hotkey there would be no way back to the app.
-        #expect(!AppModel.hidesDockIcon(windowCount: 0, quickTerminalEnabled: false, hideDockWithoutWindows: true))
-        #expect(!AppModel.hidesDockIcon(windowCount: 0, quickTerminalEnabled: true, hideDockWithoutWindows: false))
+    @Test func theDockIconGoesOnlyWithNoWindowsAndTheSettingOn() {
+        #expect(AppModel.hidesDockIcon(windowCount: 0, hideDockWithoutWindows: true))
+        #expect(!AppModel.hidesDockIcon(windowCount: 1, hideDockWithoutWindows: true))
+        #expect(!AppModel.hidesDockIcon(windowCount: 0, hideDockWithoutWindows: false))
     }
 
     @MainActor
@@ -276,8 +274,9 @@ import Testing
         settings.hideDockWithoutWindows = false
         #expect(!app.hidesDockIcon)
         settings.hideDockWithoutWindows = true
+        // The menu bar item is the way back: the Quick Terminal no longer has to be on for it.
         settings.quickTerminalEnabled = false
-        #expect(!app.hidesDockIcon)
+        #expect(app.hidesDockIcon)
     }
 }
 

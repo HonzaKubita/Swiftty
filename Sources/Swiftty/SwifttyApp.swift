@@ -45,6 +45,16 @@ struct SwifttyApp: App {
             SettingsView().environment(model)
         }
 
+        // Swiftty in the menu bar, there whether or not a window is open: it stays running
+        // after its last window closes, for the Quick Terminal's hotkey, and this is the way
+        // back to it (and to Quit) when it has left the Dock. (macOS lets the person hide the
+        // item: System Settings › Menu Bar.)
+        MenuBarExtra {
+            MenuBarMenu(model: model)
+        } label: {
+            MenuBarLabel(model: model)
+        }
+
         Window("About Swiftty", id: WindowID.about) {
             AboutView().environment(model)
         }
@@ -79,6 +89,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var followingDockPresence: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // While this runs, the current Apple Event is the one that launched the app.
+        let launch = LaunchPlan(atLogin: LaunchPlan.isLoginLaunch(NSAppleEventManager.shared().currentAppleEvent),
+                                loginOpens: model.settings.loginOpens)
+        model.launch = launch
+        model.wantsFirstWindow = launch.opensWindowItself
         if Bundle.main.bundleIdentifier == nil {
             NSApp.setActivationPolicy(.regular)
             NSApp.activate()
@@ -93,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         Updater.shared.start()
         model.quick = QuickTerminalController(app: model)
-        followDockPresence()
+        followDockPresence(firstWindowComes: launch.firstWindowComes)
         #if DEBUG
         DebugDriver.start(model: model)
         #endif
@@ -101,11 +116,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Swiftty leaves the Dock when its last normal window closes (if the settings say so)
     /// and comes back with the next one, or when a setting changes.
-    private func followDockPresence() {
+    ///
+    /// - Parameter firstWindowComes: a window is on its way at launch. How things are at
+    ///   launch is then left alone; with none coming (started at login, to the menu bar
+    ///   only), Swiftty leaves the Dock straight away when the setting says so.
+    private func followDockPresence(firstWindowComes: Bool) {
         let model = model
         followingDockPresence = Task {
-            // How things are at launch is left alone: the first window is still on its way.
-            for await hide in Observations({ model.hidesDockIcon }).dropFirst() {
+            for await hide in Observations({ model.hidesDockIcon }).dropFirst(firstWindowComes ? 1 : 0) {
                 let policy: NSApplication.ActivationPolicy = hide ? .accessory : .regular
                 guard NSApp.activationPolicy() != policy else { continue }
                 NSApp.setActivationPolicy(policy)
@@ -114,9 +132,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// ~/.ssh/config may have changed while the person was elsewhere.
+    /// ~/.ssh/config may have changed while the person was elsewhere, and so may Login Items
+    /// in System Settings.
     func applicationDidBecomeActive(_ notification: Notification) {
         model.refreshHosts()
+        model.loginItem.refresh()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -154,6 +174,47 @@ struct SwifttyCommands: Commands {
         CommandMenu("Shell") { ShellCommands(model: model) }
         CommandMenu("Tabs") { TabCommands(model: model) }
         CommandMenu("Panes") { PaneCommands(model: model) }
+    }
+}
+
+/// The menu of Swiftty's menu bar item.
+private struct MenuBarMenu: View {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        Button("New Window") {
+            openWindow(id: WindowID.main, value: WindowRequest())
+            // The menu bar item works while another app is in front: the window comes up front.
+            NSApp.activate()
+        }
+        Button("Show Quick Terminal") { model.quick?.toggle() }
+            .disabled(!model.settings.quickTerminalEnabled)
+        Divider()
+        Button("Settings…") {
+            openSettings()
+            NSApp.activate()
+        }
+        Divider()
+        Button("Quit Swiftty") { NSApp.terminate(nil) }
+    }
+}
+
+/// The menu bar item's icon. It is there from launch, whether or not a window is open, so
+/// it also opens the first window of a login launch that should show one: SwiftUI opens
+/// none by itself then, and a window can only be asked for from a view.
+private struct MenuBarLabel: View {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Image(systemName: "apple.terminal")
+            .onChange(of: model.wantsFirstWindow, initial: true) { _, wanted in
+                guard wanted else { return }
+                model.wantsFirstWindow = false
+                openWindow(id: WindowID.main, value: WindowRequest())
+            }
     }
 }
 

@@ -5,7 +5,10 @@ import TerminalKit
 
 /// Drives the app from inside, for trying things without a person at the keyboard (debug
 /// builds only): SWIFTTY_DEBUG_SCRIPT holds steps separated by ";;". The first step waits
-/// for the first window and its tab to be there.
+/// for the first window and its tab to be there (unless the launch brings no window: started
+/// at login, to the menu bar only). What the steps write goes to the error output, or to the
+/// file SWIFTTY_DEBUG_LOG names (for a launch by LaunchServices, which has no error output to
+/// read, such as one made to look like a login launch).
 ///
 ///     wait 1.5            let that many seconds pass
 ///     run LINE            run a line in the front tab, as if typed and Return pressed (it needn't
@@ -41,7 +44,8 @@ import TerminalKit
 ///                         take a `run` now: live, at its prompt, and no file or file browser open
 ///                         over it. "offer": the front tab asks whether to install the backend on
 ///                         its server; answer with `press Install` or `press Use Its Own Shell`.)
-///     state               write the windows, the front window's tabs and what is showing over it
+///     state               write the windows, whether Swiftty is in the Dock, the front
+///                         window's tabs and what is showing over it
 ///     minimise            put the front tab's running program on the shelf, as Shell › Minimise Program does
 ///     rename              open the name field of the first command on the front tab's shelf, as
 ///                         Rename… in its chip's menu does (`type NAME\n` then names it)
@@ -58,6 +62,12 @@ import TerminalKit
 ///     install ID          install that plugin from the repository, once its list has loaded
 ///     sidebar             show or hide the front window's sidebar
 ///     closewindows        close every normal window
+///     login CHOICE        choose what happens at login, as Settings › General does: dontStart,
+///                         menuBar or window (this registers the app with macOS for real:
+///                         end with `login dontStart`)
+///     menubar [TITLE]     click Swiftty's menu bar item, write the items of the menu that opens,
+///                         and choose the one with that title (without one, the menu is closed
+///                         again). The next step runs once the menu has closed
 ///
 /// What happens is read from the outside: the error output, files, pictures of the window.
 @MainActor
@@ -69,10 +79,14 @@ enum DebugDriver {
         for attribute in ["AXEnhancedUserInterface", "AXManualAccessibility"] {
             (NSApp as AnyObject).accessibilitySetValue?(true, forAttribute: NSAccessibility.Attribute(rawValue: attribute))
         }
+        _ = logFile   // made now: what an earlier run wrote is gone before this one starts
         let steps = script.components(separatedBy: ";;").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         Task { @MainActor in
             // The app has only just launched: its first window comes a moment later.
-            if await wait(seconds: 30, until: { front(model)?.selectedTab != nil }) == nil { log("NO WINDOW") }
+            if model.launch?.firstWindowComes != false,
+               await wait(seconds: 30, until: { front(model)?.selectedTab != nil }) == nil {
+                log("NO WINDOW")
+            }
             for step in steps {
                 await perform(step, model: model)
                 // Let what the step set off happen before the next one.
@@ -165,6 +179,12 @@ enum DebugDriver {
             await install(rest)
         case "sidebar":
             NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil)
+        case "menubar":
+            menuBarItem(choosing: rest.isEmpty ? nil : rest)
+        case "login":
+            guard let choice = LoginChoice.allCases.first(where: { "\($0)" == rest }) else { log("LOGIN \(rest) UNKNOWN"); break }
+            model.loginItem.choose(choice, settings: model.settings)
+            log("LOGIN \(rest) status=\(model.loginItem.status.rawValue) choice=\(model.loginItem.choice(settings: model.settings)) problem=\(model.loginItem.problem ?? "-")")
         case "closewindows":
             for window in NSApp.windows where window.isVisible && !(window is NSPanel) { window.performClose(nil) }
         default:
@@ -172,8 +192,62 @@ enum DebugDriver {
         }
     }
 
+    /// Click the menu bar item, write its menu's items and choose one. While a menu is open
+    /// the main actor waits (menu tracking runs the main run loop in a mode of its own), so
+    /// that is done from a timer on the run loop's common modes, which tracking includes.
+    private static func menuBarItem(choosing title: String?) {
+        func button(in view: NSView) -> NSStatusBarButton? {
+            (view as? NSStatusBarButton) ?? view.subviews.lazy.compactMap { button(in: $0) }.first
+        }
+        guard let item = NSApp.windows.lazy.compactMap({ $0.contentView.flatMap(button(in:)) }).first else {
+            log("MENUBAR NOT FOUND")
+            return
+        }
+        menuChoice = title
+        var observer: NSObjectProtocol?
+        observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            // (Posted on the main queue, as asked: the menu is the main actor's.)
+            nonisolated(unsafe) let menu = note.object as? NSMenu
+            MainActor.assumeIsolated { openMenu = menu }
+            // SwiftUI fills the menu in as it opens: look once it is up.
+            let timer = Timer(timeInterval: 0.3, repeats: false) { _ in MainActor.assumeIsolated { chooseInOpenMenu() } }
+            RunLoop.main.add(timer, forMode: .common)
+        }
+        // The click returns once the menu has closed: it is made after this step.
+        DispatchQueue.main.async { item.performClick(nil) }
+    }
+
+    private static var openMenu: NSMenu?
+    private static var menuChoice: String?
+
+    private static func chooseInOpenMenu() {
+        guard let menu = openMenu else { return }
+        openMenu = nil
+        defer { menu.cancelTracking() }
+        log("MENUBAR [\(menu.items.map { $0.isSeparatorItem ? "-" : $0.title + ($0.isEnabled ? "" : " (off)") }.joined(separator: ", "))]")
+        guard let title = menuChoice else { return }
+        guard let index = menu.items.firstIndex(where: { $0.title == title && $0.isEnabled }) else {
+            log("MENUBAR \(title) NOT FOUND")
+            return
+        }
+        // As a click does: the item's action is sent once the menu has closed.
+        nonisolated(unsafe) let closing = menu
+        var observer: NSObjectProtocol?
+        observer = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: menu, queue: .main) { _ in
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            DispatchQueue.main.async { closing.performActionForItem(at: index) }
+        }
+    }
+
+    private static let logFile: FileHandle = {
+        guard let path = ProcessInfo.processInfo.environment["SWIFTTY_DEBUG_LOG"] else { return .standardError }
+        FileManager.default.createFile(atPath: path, contents: nil)
+        return FileHandle(forWritingAtPath: path) ?? .standardError
+    }()
+
     private static func log(_ text: String) {
-        FileHandle.standardError.write(Data((text + "\n").utf8))
+        logFile.write(Data((text + "\n").utf8))
     }
 
     // MARK: Steps through the model
@@ -239,6 +313,7 @@ enum DebugDriver {
 
     private static func state(_ model: AppModel) -> String {
         var line = "STATE windows=\(model.windows.count) quick=\(model.quick?.isVisible == true)"
+            + " dock=\(NSApp.activationPolicy() == .regular) login=\(model.launch?.atLogin == true)"
         if let state = front(model) {
             let selected = state.selectedTab.flatMap { state.tabs.firstIndex(of: $0) }.map { String($0 + 1) } ?? "-"
             line += " front=\(state.isQuickTerminal ? "quick" : "window") active=\(model.activeWindowState === state)"

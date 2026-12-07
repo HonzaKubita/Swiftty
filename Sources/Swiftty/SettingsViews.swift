@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import ServiceManagement
 import SwiftUI
 
 /// Swiftty → Settings… (⌘,).
@@ -29,6 +30,7 @@ struct GeneralSettings: View {
     var body: some View {
         @Bindable var settings = app.settings
         Form {
+            StartupSettings()
             Section("Keyboard") {
                 Toggle("Use Option as Meta key", isOn: $settings.optionIsMeta)
                 Text("Option+key sends Meta (Esc) sequences to programs, like most terminals. Turn it off to type special characters with Option.")
@@ -50,7 +52,48 @@ struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(height: Updater.shared.isAvailable ? 460 : 340)
+        .frame(height: Updater.shared.isAvailable ? 600 : 480)
+    }
+}
+
+/// Whether Swiftty starts when the person logs in and what it shows then, and the Dock
+/// while no window is open.
+private struct StartupSettings: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        @Bindable var settings = app.settings
+        let login = app.loginItem
+        Section {
+            Picker("When you log in", selection: Binding(get: { login.choice(settings: settings) },
+                                                       set: { login.choose($0, settings: settings) })) {
+                ForEach(LoginChoice.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            if login.status == .requiresApproval {
+                LabeledContent {
+                    Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+                } label: {
+                    Label("Swiftty starts at login once you allow it in System Settings › General › Login Items.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+                .font(.caption)
+            }
+            if let problem = login.problem {
+                Label("macOS didn't make the change: \(problem)", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Toggle("Hide the Dock icon when no window is open", isOn: $settings.hideDockWithoutWindows)
+        } header: {
+            Text("Starting Swiftty")
+        } footer: {
+            Text("Swiftty stays in the menu bar after its last window closes, so the Quick Terminal's hotkey keeps working. Its menu there opens a new window or quits Swiftty.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        // Login Items in System Settings may have changed while Settings was closed.
+        .onAppear { login.refresh() }
     }
 }
 
@@ -73,15 +116,13 @@ struct QuickTerminalSettings: View {
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Toggle("Hide the Dock icon when no other window is open", isOn: $settings.hideDockWithoutWindows)
-                    .disabled(!settings.quickTerminalEnabled)
             } footer: {
                 Text("The hotkey shows a terminal full screen on the display under the pointer, from any app. Press it again to hide it; its tabs keep running until you quit Swiftty.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(height: 260)
+        .frame(height: 220)
     }
 }
 

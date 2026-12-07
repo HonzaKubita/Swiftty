@@ -616,6 +616,13 @@ final class AppModel {
     private(set) var activeWindowState: WindowState?
     /// The Quick Terminal, from the moment the app has launched.
     var quick: QuickTerminalController?
+    /// How this launch began (from the moment the app has launched).
+    var launch: LaunchPlan?
+    /// A first window is wanted that SwiftUI won't open by itself (a login launch that
+    /// should show one): the menu bar item opens it, and sets this back.
+    var wantsFirstWindow = false
+    /// Swiftty as a login item.
+    let loginItem = LoginItem()
 
     /// The ssh configuration hosts are read from and written to.
     let sshConfig: SSHConfig
@@ -881,14 +888,13 @@ final class AppModel {
 
     // MARK: The Dock
 
-    /// With the Quick Terminal on, Swiftty can leave the Dock while no normal window is open:
-    /// the hotkey keeps working, and the next window brings the icon back.
-    nonisolated static func hidesDockIcon(windowCount: Int, quickTerminalEnabled: Bool, hideDockWithoutWindows: Bool) -> Bool {
-        windowCount == 0 && quickTerminalEnabled && hideDockWithoutWindows
+    /// Swiftty can leave the Dock while no normal window is open: its menu bar item (and
+    /// the Quick Terminal's hotkey) are the way back, and the next window brings the icon back.
+    nonisolated static func hidesDockIcon(windowCount: Int, hideDockWithoutWindows: Bool) -> Bool {
+        windowCount == 0 && hideDockWithoutWindows
     }
 
     var hidesDockIcon: Bool {
-        Self.hidesDockIcon(windowCount: windows.count, quickTerminalEnabled: settings.quickTerminalEnabled,
-                           hideDockWithoutWindows: settings.hideDockWithoutWindows)
+        Self.hidesDockIcon(windowCount: windows.count, hideDockWithoutWindows: settings.hideDockWithoutWindows)
     }
 }

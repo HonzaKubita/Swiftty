@@ -103,7 +103,8 @@ wrong. I would love to hear what you think, about the idea and about Swiftty:
 - **Variables as a list.** <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> shows the tab's environment in a filterable list; <kbd>Return</kbd> edits one in the prompt.
 - **Fast, faithful terminal.** Full-screen programs like `vim`, `htop`, and `less` get a GPU-drawn terminal powered by Ghostty's terminal engine.
 - **The same on your servers.** Over ssh, Swiftty can put its small backend on a Linux or macOS server, and tabs there get the same prompt, blocks and completions. The sidebar groups tabs by machine.
-- **Quick Terminal.** Press a global hotkey from any app for a full-screen terminal on the display under your pointer. Its tabs keep running while it's hidden. Swiftty can even stay out of the Dock when no other window is open.
+- **Quick Terminal.** Press a global hotkey from any app for a full-screen terminal on the display under your pointer. Its tabs keep running while it's hidden.
+- **In the menu bar, and at login.** Swiftty keeps running after its last window closes, with an item in the menu bar (New Window, the Quick Terminal, Settings, Quit), so the hotkey always works; it can leave the Dock while no window is open. **Settings › General › When you log in** starts it at login, either with a window or only in the menu bar.
 - **Safari-style tabs** in the toolbar, rename any tab with a double-click.
 
 ## Requirements

@@ -115,8 +115,12 @@ final class AppSettings {
             if let data = try? JSONEncoder().encode(hotkey) { storage.set(data, forKey: "hotkey") }
         }
     }
-    /// With the quick terminal on: hide the Dock icon when no normal window is open.
+    /// Hide the Dock icon while no normal window is open (Swiftty is in the menu bar then).
     var hideDockWithoutWindows: Bool { didSet { storage.set(hideDockWithoutWindows, forKey: "hideDockWithoutWindows") } }
+
+    /// What Swiftty shows when macOS starts it at login. (Whether it starts then is macOS's
+    /// to say: see `LoginItem`.)
+    var loginOpens: LoginOpens { didSet { storage.set(loginOpens.rawValue, forKey: "loginOpens") } }
 
     /// The welcome sheet was finished.
     var onboardingDone: Bool { didSet { storage.set(onboardingDone, forKey: "onboardingDone") } }
@@ -150,6 +154,7 @@ final class AppSettings {
         showTabBar = flag("showTabBar", unset: true)
         quickTerminalEnabled = flag("quickTerminalEnabled", unset: true)
         hideDockWithoutWindows = flag("hideDockWithoutWindows", unset: true)
+        loginOpens = (storage.object(forKey: "loginOpens") as? String).flatMap(LoginOpens.init(rawValue:)) ?? .window
         let onboarded = flag("onboardingDone", unset: false)
         onboardingDone = onboarded
         startupFileOffered = flag("startupFileOffered", unset: false)
