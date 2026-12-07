@@ -201,15 +201,18 @@ private struct MenuBarMenu: View {
     }
 }
 
-/// The menu bar item's icon. It is there from launch, whether or not a window is open, so
+/// The menu bar item's icon, the arrow of the app's icon. It is there from launch, whether or not a window is open, so
 /// it also opens the first window of a login launch that should show one: SwiftUI opens
 /// none by itself then, and a window can only be asked for from a view.
 private struct MenuBarLabel: View {
+    /// The arrow of Swiftty's icon.
+    private static let icon = AppMark.menuBarImage()
+
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(systemName: "apple.terminal")
+        Image(nsImage: Self.icon)
             .onChange(of: model.wantsFirstWindow, initial: true) { _, wanted in
                 guard wanted else { return }
                 model.wantsFirstWindow = false

@@ -82,3 +82,23 @@ import Testing
         #expect(AppSettings(storage: storage).loginOpens == .window)
     }
 }
+
+/// The menu bar item's icon: the arrow of the app's icon.
+@MainActor
+@Suite struct AppMarkTests {
+    @Test func theMenuBarIconIsATemplateOfMenuBarHeight() {
+        let image = AppMark.menuBarImage()
+        // A template: macOS colors it for the menu bar (white on a dark one).
+        #expect(image.isTemplate)
+        #expect(image.size.height == 16)
+        // The chevron is about as wide as it is tall.
+        #expect(abs(image.size.width - 16) <= 1)
+    }
+
+    @Test func theArrowIsTheIconsOutline() {
+        // The chevron sits inside the icon's 1024-point square, as make-icon.swift draws it.
+        let bounds = AppMark.chevron().boundingBoxOfPath
+        #expect(bounds.minX == 250 && bounds.minY == 250)
+        #expect(bounds.maxX == 776 && bounds.maxY == 774)
+    }
+}

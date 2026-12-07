@@ -65,7 +65,7 @@ import TerminalKit
 ///     login CHOICE        choose what happens at login, as Settings › General does: dontStart,
 ///                         menuBar or window (this registers the app with macOS for real:
 ///                         end with `login dontStart`)
-///     menubar [TITLE]     click Swiftty's menu bar item, write the items of the menu that opens,
+///     menubar [TITLE]     click Swiftty's menu bar item, write its icon's size and the items of the menu that opens,
 ///                         and choose the one with that title (without one, the menu is closed
 ///                         again). The next step runs once the menu has closed
 ///
@@ -203,6 +203,7 @@ enum DebugDriver {
             log("MENUBAR NOT FOUND")
             return
         }
+        log("MENUBAR icon \(item.image.map { "\(Int($0.size.width))x\(Int($0.size.height)) template=\($0.isTemplate)" } ?? "none")")
         menuChoice = title
         var observer: NSObjectProtocol?
         observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in

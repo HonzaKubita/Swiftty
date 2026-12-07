@@ -73,6 +73,7 @@ ctx.drawLinearGradient(gradient([(0, color(0xFFFFFF, 0.55)), (0.45, color(0xFFFF
 ctx.restoreGState()
 
 // MARK: The glass chevron: one outline, two swept, tapering wings meeting at the point.
+// (The menu bar icon is this outline too: AppMark.chevron() in Sources/Swiftty/AppMark.swift.)
 let chevron = CGMutablePath()
 chevron.move(to: CGPoint(x: 250, y: 250))                                          // upper wing tip
 chevron.addCurve(to: CGPoint(x: 776, y: 512), control1: CGPoint(x: 480, y: 285), control2: CGPoint(x: 680, y: 390))

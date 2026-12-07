@@ -180,8 +180,19 @@ final class QuickTerminalController: NSObject, NSWindowDelegate {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.delegate = self
-        panel.contentView = NSHostingView(rootView: QuickTerminalView(state: state, close: { [weak self] in self?.hide() })
+        // The panel's size is Swiftty's: the display under the pointer, set in `show`. A
+        // hosting view that is a window's content view also sizes that window, to what its
+        // content last laid out at, and that fought the frame `show` sets (the panel grew by
+        // the menu bar's height on every layout pass until AppKit gave up and the app
+        // crashed). So the SwiftUI content sits in a plain view that only follows the panel.
+        let content = NSHostingView(rootView: QuickTerminalView(state: state, close: { [weak self] in self?.hide() })
             .environment(app))
+        content.sizingOptions = []
+        let container = NSView()
+        content.frame = container.bounds
+        content.autoresizingMask = [.width, .height]
+        container.addSubview(content)
+        panel.contentView = container
         return panel
     }
 

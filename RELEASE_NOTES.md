@@ -15,7 +15,7 @@ that has no section here.
 - **`ssh host` opens a tab.** On a tab of this Mac, `ssh host` (with or without `-p`) opens the sheet that connects, and the host gets a tab of its own. ⇧Return, or Use ssh Here in the sheet, runs the ssh program in the tab instead, and any other ssh line is the program's as before.
 - **Shortcuts can be changed.** Settings › Shortcuts lists the commands of the File, Shell, Tabs and Panes menus: click one and press the keys it should have, or Delete to leave it without any. A shortcut another command has is taken from that command, and the pane says so. A changed row can be reset, and so can all of them. The menus, the tooltips and the prompt's hint show the shortcut in use.
 - **Older commands come up in a list.** ↑ at the prompt shows the commands you have run in the list completions come up in, oldest first: ↑ and ↓ go through them, Return runs the one on the line, a click puts a row's command on the line, and Escape brings back what you were typing.
-- **Swiftty lives in the menu bar.** It keeps running after its last window closes, with an item in the menu bar that opens a new window, shows the Quick Terminal, opens Settings and quits Swiftty, so the Quick Terminal's hotkey always works.
+- **Swiftty lives in the menu bar.** It keeps running after its last window closes, with an item in the menu bar (the arrow of its icon) that opens a new window, shows the Quick Terminal, opens Settings and quits Swiftty, so the Quick Terminal's hotkey always works.
 - **Start at login.** Settings › General › When you log in: Don't start Swiftty (as before), Only the menu bar (no window, just the menu bar item and the Quick Terminal's hotkey), or Open a window. Swiftty appears in System Settings › General › Login Items, where it can be turned off too.
 
 ### Changed
@@ -23,6 +23,10 @@ that has no section here.
 - **The list of hosts starts empty.** Hosts from your ssh config are no longer listed by themselves, and hosts added by hand in an earlier version are not carried over: add the ones you use with Add Host (Settings › Hosts, or the Hosts menu).
 - A listed host whose ssh config entry is gone stays in Settings, marked, and is offered nowhere else. Removing a host Swiftty wrote asks whether its entry and its key go too.
 - **Hide the Dock icon when no window is open** is in Settings › General, and works with the Quick Terminal off too: the menu bar item is the way back.
+
+### Fixed
+
+- **Showing the Quick Terminal no longer quits Swiftty.** Its panel could keep growing by the menu bar's height until the app stopped.
 
 ## 0.6.0
 
