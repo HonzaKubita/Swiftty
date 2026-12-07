@@ -12,6 +12,8 @@ struct OutputText: NSViewRepresentable {
     let text: StyledText
     /// What a right click on the text offers after the text's own (Copy, Look Up).
     var menu: (@MainActor () -> [MenuEntry])?
+    /// What a click and a right click on a link in the text do; nil opens links as they are.
+    var links: LinkActions?
     @Environment(\.colorScheme) private var colorScheme
 
     func makeNSView(context: Context) -> OutputTextView {
@@ -34,6 +36,7 @@ struct OutputText: NSViewRepresentable {
 
     func updateNSView(_ v: OutputTextView, context: Context) {
         v.menuEntries = menu
+        v.links = links
         let dark = colorScheme == .dark
         if v.shown != text || v.shownDark != dark {
             v.shown = text
@@ -52,12 +55,31 @@ final class OutputTextView: NSTextView {
     var shown: StyledText?
     var shownDark = false
     var menuEntries: (@MainActor () -> [MenuEntry])?
+    var links: LinkActions?
 
-    /// The text's own menu (Copy and the rest, for what is selected), then the block's and the pane's.
+    /// The text's own menu (Copy and the rest, for what is selected), then what the link
+    /// under the click offers, then the block's and the pane's.
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event) ?? NSMenu()
+        if let link = link(at: convert(event.locationInWindow, from: nil)), let entries = links?.menu(link) { menu.add(entries) }
         if let entries = menuEntries?() { menu.add(entries) }
         return menu
+    }
+
+    /// The link drawn at a point of the view, if one is.
+    private func link(at point: NSPoint) -> URL? {
+        guard let layoutManager, let textContainer, let textStorage, textStorage.length > 0 else { return nil }
+        let inContainer = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        let glyph = layoutManager.glyphIndex(for: inContainer, in: textContainer)
+        // (A point past the end of a line is on no character, though one is nearest to it.)
+        guard layoutManager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: textContainer).contains(inContainer) else { return nil }
+        return textStorage.attribute(.link, at: layoutManager.characterIndexForGlyph(at: glyph), effectiveRange: nil) as? URL
+    }
+
+    /// A click on a link: the pane decides what opens (see `PaneModel.clicked`).
+    override func clicked(onLink link: Any, at charIndex: Int) {
+        guard let links, let url = link as? URL else { return super.clicked(onLink: link, at: charIndex) }
+        links.open(url)
     }
 
     // Let the enclosing scroll view scroll; don't grab focus rings.
@@ -110,6 +132,8 @@ enum OutputStyler {
             if s.strikethrough { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             out.append(NSAttributedString(string: run.text, attributes: attrs))
         }
+        // Web addresses are links: underlined, and a click opens them.
+        for link in LinkFinder.links(in: out.string) { out.addAttribute(.link, value: link.url, range: link.range) }
         return out
     }
 

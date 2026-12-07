@@ -5,6 +5,21 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.6.0
+
+### New
+
+- **A running command can be minimised.** A web server, a port forward, anything that only has to keep running: press ⇧⌘M (Shell › Minimise Program, or the Minimise button beside Stop) and it becomes a chip above the prompt, which is free for the next command. A click on the chip shows the program's terminal, where you can type into it, stop it or kill it. A chip turns green or red when its program ends, and keeps what it printed until you remove it.
+- **Restore brings it back.** From the chip's terminal or its right-click menu, a minimised program is the tab's running command again, with everything it printed, and ends as an ordinary block.
+- **Chips can be renamed.** Rename… in a chip's right-click menu; an empty name shows the command again.
+- **Web addresses in output are links.** A click on an `http://` or `https://` address opens it in your browser, in a finished block and while the program is still running (also when the address is too long for one row).
+- **A server's localhost, in this Mac's browser.** On a tab that runs on a server, a click on a link to `localhost` asks whether to forward the port: Swiftty then listens on this Mac (on the same port when it is free) and carries each connection to the server's port over the tab's own connection, without `ssh -L`. The forward is a chip above the prompt, with Open and Stop Forwarding, and ends with the tab. A right click on any link on a server offers **Open Link Through** the server, for addresses only the server can reach. (Not for `https` links to other machines: the browser would refuse their certificate.)
+
+### Changed
+
+- Stop and Kill are capsule buttons.
+- Closing a tab asks first while a minimised program still runs in it, as it does for a running command.
+
 ## 0.5.2
 
 ### New

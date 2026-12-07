@@ -261,6 +261,9 @@ private struct ShellCommands: View {
             .keyboardShortcut("f", modifiers: [.command, .shift])
             .disabled(shown?.lastFinished?.output.isEmpty != false)
         Divider()
+        Button("Minimise Program") { pane?.minimise() }
+            .keyboardShortcut("m", modifiers: [.command, .shift])
+            .disabled(shown?.canMinimise != true)
         Button("Stop Program") { pane?.stop(.terminate) }
             .keyboardShortcut(".")
             .disabled(shown?.shellState != .running)

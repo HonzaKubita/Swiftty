@@ -5,7 +5,7 @@ import TerminalKit
 
 /// The command that is running now.
 struct CommandRecord: Identifiable, Hashable {
-    let id = UUID()
+    var id = UUID()
     var command: String
     var startedAt: Date
     /// The shell the line was handed to ("zsh"), when it didn't run directly.
@@ -184,6 +184,20 @@ final class PaneModel {
     private(set) var pills: [StatusPill] = []
     private(set) var blocks: [CommandBlock] = []
     private(set) var running: CommandRecord?
+    /// The commands that run minimised: the chips on the shelf above the prompt.
+    private(set) var jobs: [ShelfJob] = []
+    /// The server's ports that are reachable on this Mac: chips on the shelf, too.
+    private(set) var forwards: [PortForward] = []
+    /// The question a clicked link asks, while it is asked (see `clicked`).
+    var linkQuestion: LinkQuestion?
+    /// True while the backend is asked to give the running program a tab of its own.
+    private var minimising = false
+    /// True while the backend is asked to bring a minimised program back to the pane's tab.
+    private var restoring = false
+    /// Whether there is anything for the shelf above the prompt to show.
+    var hasShelf: Bool { !jobs.isEmpty || !forwards.isEmpty }
+    /// True while something runs in the pane, shown or minimised (closing it would end that).
+    var isBusy: Bool { running != nil || jobs.contains(where: \.isRunning) }
     /// Rows the live block shows for the running command: those it has written so far,
     /// which its terminal knows. (It isn't a property the pane sets: whoever reads it is
     /// told when the program has written, see `noteScreen`, and asks again.)
@@ -343,6 +357,7 @@ final class PaneModel {
         // The view is told the size the tab starts with, and tells the pixels a cell takes.
         terminalView.setGrid(columns: grid.columns, rows: grid.rows)
         terminalView.onAppearanceChange = { [weak self] in self?.applyTheme() }
+        terminalView.onLinkClick = { [weak self] in self?.clicked($0) }
         configureTerminalView()
         // The startup file of a machine was saved: tabs there that sit at a prompt take it up.
         startupFileObservation = NotificationCenter.default.addObserver(forName: .startupFileChanged, object: nil, queue: .main) { [weak self] note in
@@ -443,6 +458,9 @@ final class PaneModel {
             }
         case .closed(let said):
             backend = nil
+            // Nothing is reached through a backend that is gone.
+            forwards.forEach { $0.stop() }
+            forwards = []
             // A program that was running goes with the backend: what it had printed stays.
             if let record = running {
                 var block = endTerminal(of: record, exitCode: -1)
@@ -509,6 +527,11 @@ final class PaneModel {
         // (An upload under way is ended: its ssh is told to stop.)
         installing?.cancel()
         installing = nil
+        // What runs minimised goes with the tab.
+        jobs.forEach { $0.hangUp() }
+        jobs = []
+        forwards.forEach { $0.stop() }
+        forwards = []
         backend?.close()
         remoteCandidate?.close()
         backend = nil
@@ -750,12 +773,17 @@ final class PaneModel {
     private func makeEngine() throws -> TerminalEngine {
         let engine = try TerminalEngine(columns: grid.columns, rows: grid.rows)
         engine.resize(columns: grid.columns, rows: grid.rows, cellWidth: grid.cellWidth, cellHeight: grid.cellHeight)
+        listen(to: engine)
+        applyTheme(to: engine)
+        return engine
+    }
+
+    /// What a terminal has to say reaches the pane: the terminal is the running command's.
+    private func listen(to engine: TerminalEngine) {
         engine.onTitleChanged = { [weak self] t in self?.title = t }
         engine.onBell = { NSSound.beep() }
         // Programs ask the terminal things (cursor position, colors): answer them.
         engine.onReply = { [weak self] data in self?.backend?.type(data) }
-        applyTheme(to: engine)
-        return engine
     }
 
     /// The backend started a program: it gets a terminal of its own.
@@ -1095,6 +1123,111 @@ final class PaneModel {
         backend?.send(BackendRequest(op: "signal", signal: how.rawValue))
     }
 
+    /// Whether the running program can be minimised now. (Not the ssh that connects a tab
+    /// to its machine, which the tab waits for; and not a program that has no terminal.)
+    var canMinimise: Bool {
+        shellState == .running && status == .live && !minimising && engine != nil
+            && (remote == .none || remote == .switching)
+    }
+
+    /// Take the running program off the pane and put it on the shelf: it goes on as it
+    /// was, on the terminal it has, and the pane is at its prompt again.
+    func minimise() {
+        guard canMinimise, let record = running, let engine, let backend else { return }
+        let job = ShelfJob(record, engine: engine)
+        job.onLinkClick = { [weak self] in self?.clicked($0) }
+        minimising = true
+        let own = backend.detachProgram(onEvent: { [weak job] event in job?.heard(event) }) { [weak self] moved in
+            guard let self else { return }
+            self.minimising = false
+            // (Not moved: the program ended first, and has its block already.)
+            guard moved, self.running?.id == record.id else { job.hangUp(); return }
+            self.engine = nil
+            self.terminalView.engine = nil
+            self.title = ""
+            self.isAlternateScreen = false
+            self.running = nil
+            self.shellState = .prompt
+            self.configureTerminalView()
+            self.jobs.append(job)
+            self.atPrompt()
+        }
+        job.adopt(own)
+    }
+
+    /// Whether a minimised command can come back into the pane now: it still runs, and
+    /// the pane is at its prompt with nothing open over it.
+    func canRestore(_ job: ShelfJob) -> Bool {
+        job.isRunning && status == .live && shellState == .prompt && !restoring && session == nil && browser == nil && backend != nil
+    }
+
+    /// Bring a minimised command back into the pane: it is the running command again, on
+    /// the terminal it had all along, shown as the live block (or full screen).
+    func restore(_ job: ShelfJob) {
+        guard canRestore(job), let backend else { return }
+        restoring = true
+        job.moveProgram(to: backend) { [weak self] moved in
+            guard let self else { return }
+            self.restoring = false
+            // (Not moved: the program ended first, and its chip says so.)
+            guard moved else { return }
+            job.release()
+            self.jobs.removeAll { $0 === job }
+            let engine = job.engine
+            self.listen(to: engine)
+            self.applyTheme(to: engine)
+            self.engine = engine
+            self.engineProblem = nil
+            self.terminalView.engine = engine
+            self.running = CommandRecord(id: job.id, command: job.command, startedAt: job.startedAt)
+            self.shellState = .running
+            // The terminal is the size of the pane again, and the program is told.
+            engine.resize(columns: self.grid.columns, rows: self.grid.rows, cellWidth: self.grid.cellWidth, cellHeight: self.grid.cellHeight)
+            var request = self.size
+            request.op = "resize"
+            backend.send(request)
+            self.isAlternateScreen = engine.isAlternateScreen
+            self.configureTerminalView()
+            self.noteScreen()
+        }
+    }
+
+    /// Make the port a link names on the tab's server reachable on this Mac (through the
+    /// forward that is up for it, when one is), and open the link there.
+    func openForwarded(_ link: URL) {
+        guard isRemote, let backend, let target = PortForward.target(of: link) else { return }
+        if let forward = forwards.first(where: { $0.carries(link) }) {
+            NSWorkspace.shared.open(forward.local(link) ?? link)
+            return
+        }
+        let forward = PortForward(host: target.host, port: target.port, through: backend)
+        forwards.append(forward)
+        Task {
+            // (Stopped meanwhile: it is off the shelf, and nothing is opened.)
+            let listening = await forward.start()
+            guard forwards.contains(where: { $0 === forward }) else { forward.stop(); return }
+            if listening, let local = forward.local(link) {
+                NSWorkspace.shared.open(local)
+            } else {
+                stop(forward)
+                note("", BlockNote(symbol: "exclamationmark.triangle", text: "This Mac has no port to reach \(forward.target) through.", isError: true))
+            }
+        }
+    }
+
+    /// Stop forwarding a port: its chip goes, and the connections through it end.
+    func stop(_ forward: PortForward) {
+        forward.stop()
+        forwards.removeAll { $0 === forward }
+    }
+
+    /// Take a minimised command off the shelf. One that still runs is ended, as closing
+    /// its terminal would end it.
+    func remove(_ job: ShelfJob) {
+        job.hangUp()
+        jobs.removeAll { $0 === job }
+    }
+
     /// ⌘K: remove the finished blocks. (A running program keeps its own terminal.)
     func clearScreen() {
         blocks.removeAll()
@@ -1108,14 +1241,20 @@ final class PaneModel {
 
     private func applyTheme(to engine: TerminalEngine) {
         // (The view's appearance is the app's until it is in a window, and its window's after.)
-        let dark = terminalView.effectiveAppearance.isDark
-        engine.setDefaultColors(
+        engine.useTheme(dark: terminalView.effectiveAppearance.isDark)
+        terminalView.refresh()
+    }
+}
+
+extension TerminalEngine {
+    /// Use Swiftty's colors, light or dark.
+    func useTheme(dark: Bool) {
+        setDefaultColors(
             foreground: RGB(hex: TerminalTheme.foreground(dark: dark)),
             background: RGB(hex: TerminalTheme.background(dark: dark)),
             cursor: RGB(hex: TerminalTheme.foreground(dark: dark)),
             palette: Dictionary(uniqueKeysWithValues: (dark ? TerminalTheme.darkPalette : TerminalTheme.lightPalette)
                 .enumerated().compactMap { i, hex in RGB(hex: hex).map { (i, $0) } }))
-        terminalView.refresh()
     }
 }
 

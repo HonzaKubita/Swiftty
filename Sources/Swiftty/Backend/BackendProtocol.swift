@@ -62,6 +62,11 @@ struct BackendRequest: Encodable, Sendable {
     var signal: String?
     var path: String?
     var offset: Int64?
+    /// `move`: the number of the tab the running program goes to.
+    var tab: UInt32?
+    /// `dial`: the port to connect to, from the backend's machine.
+    var host: String?
+    var port: Int?
 }
 
 struct BackendMessage: Decodable, Sendable {

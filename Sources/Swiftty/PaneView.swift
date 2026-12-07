@@ -49,9 +49,18 @@ struct TerminalHost: NSViewRepresentable {
         var isKeyboardTarget = false { didSet { if isKeyboardTarget, !oldValue { giveKeyboard() } } }
         /// The pane's right-click menu (the terminal has none of its own, and passes the click on).
         var paneMenu: (@MainActor () -> [MenuEntry])?
+        /// What a right click on a link in the terminal offers, before the pane's menu.
+        var linkMenu: (@MainActor (URL) -> [MenuEntry])?
 
         override func menu(for event: NSEvent) -> NSMenu? {
-            guard let entries = paneMenu?(), !entries.isEmpty else { return super.menu(for: event) }
+            var entries: [MenuEntry] = []
+            if let terminal = subviews.first as? TerminalView, let link = terminal.link(at: terminal.convert(event.locationInWindow, from: nil)) {
+                entries = linkMenu?(link) ?? []
+            }
+            let panes = paneMenu?() ?? []
+            if !entries.isEmpty, !panes.isEmpty { entries.append(.divider) }
+            entries += panes
+            guard !entries.isEmpty else { return super.menu(for: event) }
             let menu = NSMenu()
             menu.add(entries)
             return menu
@@ -84,6 +93,7 @@ struct TerminalHost: NSViewRepresentable {
     func updateNSView(_ container: Container, context: Context) {
         container.isKeyboardTarget = keyboardTarget == .terminal
         container.paneMenu = paneMenu
+        container.linkMenu = pane.linkActions(ownsOpenAndCopy: false).menu
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView container: Container, context: Context) -> CGSize? {
@@ -148,6 +158,16 @@ struct PaneView: View {
                     .padding(.top, BlockList.spacing)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+        }
+        .alert("Reach \(pane.linkQuestion?.target ?? "") on \(pane.machineName) from this Mac?",
+               isPresented: Binding { pane.linkQuestion != nil } set: { if !$0 { pane.linkQuestion = nil } },
+               presenting: pane.linkQuestion) { question in
+            Button("Forward and Open") { pane.openForwarded(question.url) }
+                .keyboardShortcut(.defaultAction)
+            Button("Open As It Is") { NSWorkspace.shared.open(question.url) }
+            Button("Cancel", role: .cancel) {}
+        } message: { question in
+            Text("The link names \(pane.machineName) itself, so this Mac's browser would look for it here. Swiftty can forward the port: \(question.target) there is then reachable on this Mac, for as long as its chip is above the prompt.")
         }
         .environmentList(pane)
         .outputViewer(pane)
@@ -298,7 +318,7 @@ struct BlockCard: View {
                 .controlSize(.small)
             }
             if !block.preview.isEmpty {
-                OutputText(text: block.preview, menu: { menu })
+                OutputText(text: block.preview, menu: { menu }, links: pane.linkActions(ownsOpenAndCopy: true))
             }
         }
         .modifier(BlockCardStyle(failed: block.failed))
@@ -401,6 +421,20 @@ struct PromptBar: View {
     static let rowSpacing: CGFloat = 8
 
     var body: some View {
+        VStack(alignment: .leading, spacing: Self.rowSpacing) {
+            if pane.hasShelf {
+                // What runs minimised, and the ports that are forwarded: chips of their own, above the bar.
+                Shelf(pane: pane)
+                    .padding(.horizontal, 12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            bar
+        }
+        .animation(.snappy(duration: 0.25), value: pane.hasShelf)
+    }
+
+    /// The glass bar: the pills, and the command line or the running command.
+    private var bar: some View {
         VStack(alignment: .leading, spacing: 0) {
             ContextChips(pane: pane)
                 .padding(.bottom, Self.rowSpacing)
@@ -841,6 +875,12 @@ struct RunningRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer()
+            // The program goes on, on the shelf; the prompt is free for the next command.
+            Button { pane.minimise() } label: {
+                Label("Minimise", systemImage: "arrow.down.right.and.arrow.up.left")
+            }
+            .disabled(!pane.canMinimise)
+            .help("Keep the program running as a chip above the prompt (⇧⌘M)")
             // From outside the program: it works even when the program ignores ⌃C.
             Button { pane.stop(.terminate) } label: {
                 Label("Stop", systemImage: "stop.fill")
@@ -856,6 +896,7 @@ struct RunningRow: View {
             .help("End the program at once, without letting it clean up (⌥⌘.)")
         }
         .buttonStyle(.glass)
+        .buttonBorderShape(.capsule)
         .controlSize(.small)
         .labelStyle(.titleAndIcon)
         .frame(minHeight: 18)

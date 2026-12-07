@@ -42,6 +42,10 @@ import TerminalKit
 ///                         over it. "offer": the front tab asks whether to install the backend on
 ///                         its server; answer with `press Install` or `press Use Its Own Shell`.)
 ///     state               write the windows, the front window's tabs and what is showing over it
+///     minimise            put the front tab's running program on the shelf, as Shell › Minimise Program does
+///     rename              open the name field of the first command on the front tab's shelf, as
+///                         Rename… in its chip's menu does (`type NAME\n` then names it)
+///     restore             bring the first command on the front tab's shelf back into the pane
 ///     tabs N              open N more tabs on the front tab's host, waiting for each to take a `run`
 ///     host NAME           open a tab on that host (an ssh destination) in the front window. (With
 ///                         SWIFTTY_DEBUG_SSH naming a stand-in for ssh, no server is needed.)
@@ -128,6 +132,16 @@ enum DebugDriver {
             log("WAITFOR \(rest) \(waited.map { "ok after \($0) ms" } ?? "TIMED OUT")")
         case "state":
             log(state(model))
+        case "minimise":
+            log("MINIMISE can=\(pane?.canMinimise == true)")
+            pane?.minimise()
+        case "rename":
+            // (The chip's menu is SwiftUI's own, which the driver's right click doesn't open.)
+            pane?.jobs.first?.isRenaming = true
+        case "restore":
+            let job = pane?.jobs.first
+            log("RESTORE can=\(job.map { pane?.canRestore($0) == true } ?? false)")
+            if let job { pane?.restore(job) }
         case "tabs":
             await openTabs(Int(rest) ?? 1, model: model)
         case "host":
@@ -225,6 +239,9 @@ enum DebugDriver {
             let selected = state.selectedTab.flatMap { state.tabs.firstIndex(of: $0) }.map { String($0 + 1) } ?? "-"
             line += " front=\(state.isQuickTerminal ? "quick" : "window") active=\(model.activeWindowState === state)"
                 + " tabs=\(state.tabs.count) selected=\(selected) busy=\(state.tabs.filter(\.isBusy).count)"
+                + " shelf=[\((state.selectedTab?.pane.jobs ?? []).map { "\($0.command.debugDescription) \($0.exitCode.map { "ended \($0)" } ?? "running") name=\($0.name.debugDescription)" }.joined(separator: ", "))]"
+                + " forwards=[\((state.selectedTab?.pane.forwards ?? []).map { "\($0.target)->\($0.localPort.map(String.init) ?? "-") open=\($0.connections)" }.joined(separator: ", "))]"
+                + " question=\(state.selectedTab?.pane.linkQuestion?.target ?? "-")"
                 + " picking=\(state.pickingHost) closing=\(state.closing != nil) sheet=\(state.sheet?.id ?? "-")"
         }
         return line

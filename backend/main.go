@@ -120,6 +120,9 @@ type request struct {
 	Signal string   `json:"signal"`
 	Path   string   `json:"path"`
 	Offset int64    `json:"offset"`
+	Tab    uint32   `json:"tab"` // move: the number of the tab the running program goes to
+	Host   string   `json:"host"`
+	Port   int      `json:"port"`
 }
 
 type entry struct {
@@ -163,6 +166,12 @@ type running struct {
 	keys     *keys
 	viaShell bool
 	stateDir string
+
+	// The tab the program runs in. It changes once at most: when the program is given a
+	// tab of its own (see link.move). What the program prints is sent under own, so each
+	// stretch of it goes to the tab that has the program at that moment, whole.
+	own sync.Mutex
+	tab *backend
 
 	// The two things that end a program's time in its tab. Whoever follows its output
 	// (see follow) waits on the terminal, which says nothing of either: the first of the
@@ -218,6 +227,32 @@ func groupSignal(group int, sig syscall.Signal) error {
 		return err
 	}
 	return nil
+}
+
+// print sends what the program printed to the tab it runs in.
+func (r *running) print(output []byte) {
+	r.own.Lock()
+	defer r.own.Unlock()
+	r.tab.frame('O', output)
+}
+
+// held locks the tab the program runs in, and returns it. (The tab can change while its
+// lock is waited for: then the lock that was got is the wrong one, and the tab is asked
+// for again. Whoever moves the program holds the lock of the tab it moves from.)
+func (r *running) held() *backend {
+	for {
+		r.own.Lock()
+		b := r.tab
+		r.own.Unlock()
+		b.mu.Lock()
+		r.own.Lock()
+		still := r.tab == b
+		r.own.Unlock()
+		if still {
+			return b
+		}
+		b.mu.Unlock()
+	}
 }
 
 // hangUp ends the program as closing a terminal window does: its terminal goes (see
@@ -514,12 +549,20 @@ func (l *link) take(kind byte, number uint32, payload []byte) {
 		b.shell = Shell{Env: map[string]string{}, Aliases: map[string]string{}, Chosen: map[string]string{}}
 		l.tabs[number] = b
 		b.handle(r)
+	case b == nil && r.Op == "dial":
+		// A tab that is a connection to a port, from this machine (see stream).
+		b = &backend{wire: l.wire, tab: number, bridge: l.bridge, programs: &l.programs}
+		b.shell = Shell{Env: map[string]string{}, Aliases: map[string]string{}, Chosen: map[string]string{}}
+		l.tabs[number] = b
+		go b.dial(r)
 	case b == nil:
 		if r.ID != nil {
 			m := refused("This tab isn't open")
 			m.Re = r.ID
 			l.wire.send(number, m)
 		}
+	case r.Op == "move":
+		l.move(b, r)
 	case r.Op == "close":
 		b.reply(r.ID, message{Result: "done"})
 		b.hangUp()
@@ -527,6 +570,47 @@ func (l *link) take(kind byte, number uint32, payload []byte) {
 	default:
 		b.handle(r)
 	}
+}
+
+// move takes the program running in a tab to another tab, by the number the app names:
+// a new tab that is only there for the program (it has no folder or variables to speak
+// of, and goes when the app closes it), or a tab that is open and runs nothing, where the
+// program then is what that tab runs. From the answer on, what the program prints, what
+// is typed for it and its end are the other tab's, and the tab it left is free.
+func (l *link) move(b *backend, r request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	run := b.current
+	if run == nil {
+		b.reply(r.ID, refused(errIdle.Error()))
+		return
+	}
+	if r.Tab == 0 || r.Tab == b.tab {
+		b.reply(r.ID, refused("The program needs another tab to go to"))
+		return
+	}
+	to := l.tabs[r.Tab]
+	if to == nil {
+		to = &backend{wire: l.wire, tab: r.Tab, bridge: b.bridge, programs: b.programs, lang: b.lang}
+		to.shell = Shell{Cwd: b.shell.Cwd, Env: map[string]string{}, Aliases: map[string]string{}, Chosen: map[string]string{}}
+		l.tabs[r.Tab] = to
+	}
+	// (Two tabs' locks at once, here only: requests are carried out one at a time, and
+	// nothing else that holds a tab's lock asks for another's.)
+	to.mu.Lock()
+	defer to.mu.Unlock()
+	if to.current != nil {
+		b.reply(r.ID, refused("A program is running there"))
+		return
+	}
+	// Under the program's own lock, with the answer: nothing it prints can come between
+	// the answer and the change of tab.
+	run.own.Lock()
+	run.tab = to
+	to.current = run
+	b.current = nil
+	b.reply(r.ID, message{Result: "moved"})
+	run.own.Unlock()
 }
 
 // unreadable deals with a message that isn't a request: a value of the wrong kind, or
@@ -606,6 +690,7 @@ type backend struct {
 	shell   Shell
 	bridge  bridge
 	current *running
+	stream  *stream // the connection the tab is, when it is one (see dial)
 }
 
 func (b *backend) frame(kind byte, payload []byte) {
@@ -618,6 +703,10 @@ func (b *backend) frame(kind byte, payload []byte) {
 func (b *backend) typed(data []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.stream != nil {
+		b.stream.put(data)
+		return
+	}
 	if b.current != nil && !b.current.keys.put(data) {
 		// The program isn't reading and has been typed far ahead of. What a terminal does
 		// when its own queue for typing is full: drop it and ring the bell. (Under mu, so
@@ -632,6 +721,9 @@ func (b *backend) hangUp() {
 	b.mu.Lock()
 	if b.current != nil {
 		b.current.hangUp()
+	}
+	if b.stream != nil {
+		b.stream.close()
 	}
 	b.mu.Unlock()
 }
@@ -688,6 +780,20 @@ func (b *backend) handle(r request) {
 	case "init":
 		b.start(r)
 		b.reply(r.ID, message{Result: "done"})
+	case "eof", "took":
+		// About the connection the tab is: the app has no more to send, or has passed on
+		// that much of what it was sent.
+		b.mu.Lock()
+		s := b.stream
+		b.mu.Unlock()
+		switch {
+		case s == nil:
+			b.settle(r, errors.New("This tab is no connection"))
+		case r.Op == "eof":
+			s.put(nil)
+		default:
+			s.took(r.Limit)
+		}
 	case "plan":
 		b.mu.Lock()
 		p := b.shell.asTyped(r.Text, b.shell.plan)
@@ -849,7 +955,7 @@ func (b *backend) setUp(lang string) []string {
 func (b *backend) answerRun(r request, m message) {
 	b.reply(r.ID, m)
 	if m.Result == "started" {
-		go b.follow(b.current)
+		go b.current.follow()
 	}
 }
 
@@ -1084,6 +1190,7 @@ func (b *backend) spawn(path string, args []string, env map[string]string, state
 	run := &running{cmd: cmd, master: master, keys: newKeys(master, roused), viaShell: viaShell, stateDir: stateDir,
 		exited: make(chan struct{}), hungUp: make(chan struct{}), roused: roused,
 		rouse: sync.OnceFunc(func() { rouse.Close() })}
+	run.tab = b
 	b.current = run
 	b.programs.Add(1)
 	go run.wait()
@@ -1098,7 +1205,7 @@ func (b *backend) spawn(path string, args []string, env map[string]string, state
 // It waits in one place only: for the terminal to have something to read, or to be
 // roused (see ready). Reading itself never waits. So it can always be reached: by the
 // program's end, and by the tab closing.
-func (b *backend) follow(run *running) {
+func (run *running) follow() {
 	buffer := make([]byte, ioChunk)
 	terminal := true // the terminal is there, and may have more to say
 	gone := func() {
@@ -1124,7 +1231,7 @@ func (b *backend) follow(run *running) {
 		} else if ready[1] {
 			break
 		} else if n := take(); n > 0 {
-			b.frame('O', buffer[:n])
+			run.print(buffer[:n])
 		}
 	}
 	select {
@@ -1160,10 +1267,10 @@ func (b *backend) follow(run *running) {
 		if n == 0 {
 			break
 		}
-		b.frame('O', buffer[:n])
+		run.print(buffer[:n])
 		sent += n
 	}
-	b.finish(run)
+	run.finish()
 	// A job left behind may still hold the terminal. What it prints from here on belongs
 	// to no command: it is read and dropped until the job lets go, so the job isn't
 	// stopped by a terminal nobody reads.
@@ -1176,10 +1283,11 @@ func (b *backend) follow(run *running) {
 	}
 }
 
-// finish takes what an ended program leaves behind and tells the app it is over.
-func (b *backend) finish(run *running) {
+// finish takes what an ended program leaves behind and tells the app it is over, in the
+// tab the program runs in by now.
+func (run *running) finish() {
+	b := run.held()
 	defer b.programs.Done()
-	b.mu.Lock()
 	defer b.mu.Unlock()
 	run.roused.Close()
 	run.keys.end()

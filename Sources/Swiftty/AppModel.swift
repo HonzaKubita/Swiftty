@@ -45,7 +45,7 @@ final class TabModel: Identifiable, Hashable {
     var path: String { pane.shell.abbreviated(pane.cwd) }
 
     /// True while a command runs in it (closing the tab would end that command).
-    var isBusy: Bool { panes.contains { $0.running != nil } }
+    var isBusy: Bool { panes.contains(where: \.isBusy) }
 
     /// A pane with a file open that has changes that aren't saved (closing the tab would lose them).
     var paneWithUnsavedFile: PaneModel? { panes.first { $0.session?.isEdited == true } }
@@ -399,7 +399,7 @@ final class WindowState {
     /// The tab's only pane is the tab: it is asked about as one.
     func requestClose(_ pane: PaneModel, of tab: TabModel) {
         guard tab.panes.count > 1 else { return requestClose(tab) }
-        switch Self.closeStep(unsavedFile: pane.session?.isEdited == true, busy: pane.running != nil, confirmsBusy: app.settings.confirmCloseBusy) {
+        switch Self.closeStep(unsavedFile: pane.session?.isEdited == true, busy: pane.isBusy, confirmsBusy: app.settings.confirmCloseBusy) {
         case .askAboutFile:
             tab.focus(pane)
             pane.session?.requestClose()

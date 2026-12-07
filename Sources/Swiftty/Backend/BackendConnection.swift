@@ -549,6 +549,48 @@ final class BackendConnection: Sendable {
         }
     }
 
+    /// Take the program running in this tab to another tab on the same backend, which
+    /// must run nothing: this tab is free then, and the program is what the other one runs.
+    ///
+    /// `moved` hears true once the backend has moved it: everything the program prints
+    /// from there on, and its end, reach the other tab's `onEvent` (what it printed before
+    /// reached this tab, in order). It hears false when nothing was moved: the program
+    /// had just ended, or the other tab had started something.
+    @MainActor
+    func moveProgram(to other: BackendConnection, moved: @escaping @MainActor (Bool) -> Void) {
+        guard other.link === link else { moved(false); return }
+        request(BackendRequest(op: "move", tab: other.tab)) { moved($0?.result == "moved") }
+    }
+
+    /// Give the program running in this tab a tab of its own on the same backend, so that
+    /// this one can run the next command while the program goes on. The new tab is
+    /// returned at once (see `moveProgram` for what it hears, and when); it is closed
+    /// again when there was nothing to move.
+    @MainActor
+    func detachProgram(onEvent: @escaping @MainActor (Event) -> Void, moved: @escaping @MainActor (Bool) -> Void) -> BackendConnection {
+        let own = BackendConnection(on: link, onEvent: onEvent)
+        moveProgram(to: own) { done in
+            if !done { own.close() }
+            moved(done)
+        }
+        return own
+    }
+
+    /// A tab on the same backend that is a TCP connection to a port, made from the
+    /// backend's machine. It is returned at once; `connected` hears nil once the connection
+    /// is made, or why it couldn't be. From then on `type` sends bytes to the port, what
+    /// the port sends comes as `output`, and "eof" (in both directions), "took" and
+    /// "closed" say how the connection goes (see backend/forward.go). `close` ends it.
+    @MainActor
+    func dial(host: String, port: Int, onEvent: @escaping @MainActor (Event) -> Void,
+              connected: @escaping @MainActor (String?) -> Void) -> BackendConnection {
+        let stream = BackendConnection(on: link, onEvent: onEvent)
+        stream.request(BackendRequest(op: "dial", host: host, port: port)) { reply in
+            connected(reply?.result == "connected" ? nil : (reply?.note?.text ?? "The connection to the machine is gone"))
+        }
+        return stream
+    }
+
     /// Send what the user typed to the running program.
     func type(_ data: Data) {
         // In stretches the backend takes: a frame has a longest length there too, and a

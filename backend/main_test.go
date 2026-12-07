@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -556,6 +557,127 @@ func TestOutputComesBeforeTheExitAndAllOfIt(t *testing.T) {
 			t.Errorf("output after the exit: %q", h.payload)
 		}
 	}
+}
+
+// A program that is given a tab of its own goes on there: what it prints, what is typed
+// for it and its end are that tab's, and the tab it started in runs the next command.
+func TestARunningProgramCanBeGivenATabOfItsOwn(t *testing.T) {
+	a := startApp(t, nil)
+	a.open(1, "/")
+	// Nothing runs yet: there is nothing to move.
+	expect(t, a.reply(a.ask(1, `{"op":"move","tab":7}`)).Result, "refused")
+	a.reply(a.ask(1, `{"op":"exec","cols":80,"rows":24,"argv":`+argv("/bin/sh", "-c", "echo one; read x; echo got $x")+`}`))
+	a.next("the program's first line", func(h heard) bool { return h.kind == 'O' && h.tab == 1 && strings.Contains(string(h.payload), "one") })
+	// Not under a number a tab already has.
+	expect(t, a.reply(a.ask(1, `{"op":"move","tab":1}`)).Result, "refused")
+	expect(t, a.reply(a.ask(1, `{"op":"move","tab":7}`)).Result, "moved")
+	// The first tab is free: it runs another program to its end while the first one waits.
+	expect(t, a.reply(a.ask(1, `{"op":"exec","cols":80,"rows":24,"argv":`+argv("/bin/echo", "next")+`}`)).Result, "started")
+	if out := output(a.untilExit(1), 1); !strings.Contains(out, "next") || strings.Contains(out, "got") {
+		t.Errorf("the first tab printed %q", out)
+	}
+	// What is typed into the program's own tab reaches it, and its end is said there.
+	a.frame('I', 7, []byte("yes\n"))
+	frames := a.untilExit(7)
+	if out := output(frames, 7); !strings.Contains(out, "got yes") {
+		t.Errorf("the program's own tab printed %q", out)
+	}
+	if out := output(frames, 1); out != "" {
+		t.Errorf("the first tab heard %q of a program that had left it", out)
+	}
+	expect(t, *frames[len(frames)-1].message.Code, 0)
+}
+
+// A program in a tab of its own can come back to a tab that is open, when nothing runs
+// there: it is what that tab runs from then on.
+func TestAProgramCanGoBackToATabThatRunsNothing(t *testing.T) {
+	a := startApp(t, nil)
+	a.open(1, "/")
+	a.reply(a.ask(1, `{"op":"exec","cols":80,"rows":24,"argv":`+argv("/bin/sh", "-c", "echo one; read x; echo got $x")+`}`))
+	a.next("the program's first line", func(h heard) bool { return h.kind == 'O' && h.tab == 1 && strings.Contains(string(h.payload), "one") })
+	expect(t, a.reply(a.ask(1, `{"op":"move","tab":7}`)).Result, "moved")
+	// Not while the tab runs something else.
+	a.reply(a.ask(1, `{"op":"exec","cols":80,"rows":24,"argv":`+argv("/bin/sh", "-c", "read y")+`}`))
+	expect(t, a.reply(a.ask(7, `{"op":"move","tab":1}`)).Result, "refused")
+	a.frame('I', 1, []byte("\n"))
+	a.untilExit(1)
+	expect(t, a.reply(a.ask(7, `{"op":"move","tab":1}`)).Result, "moved")
+	// The tab is taken: it runs nothing else meanwhile.
+	expect(t, a.reply(a.ask(1, `{"op":"exec","cols":80,"rows":24,"argv":`+argv("/bin/echo", "no")+`}`)).Result, "refused")
+	a.frame('I', 1, []byte("yes\n"))
+	frames := a.untilExit(1)
+	if out := output(frames, 1); !strings.Contains(out, "got yes") {
+		t.Errorf("the tab the program came back to printed %q", out)
+	}
+	if out := output(frames, 7); out != "" {
+		t.Errorf("the tab the program left heard %q", out)
+	}
+}
+
+// A tab can be a connection to a port of the backend's machine: what the app sends
+// reaches the port, what the port answers reaches the app, and each side hears when the
+// other has no more to send.
+func TestATabCanBeAConnectionToAPort(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	// What listens there answers in capitals once it has heard everything.
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		heard, _ := io.ReadAll(conn)
+		conn.Write([]byte(strings.ToUpper(string(heard))))
+	}()
+	port := strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+	a := startApp(t, nil)
+	expect(t, a.reply(a.ask(5, `{"op":"dial","host":"127.0.0.1","port":`+port+`}`)).Result, "connected")
+	a.frame('I', 5, []byte("hello "))
+	a.frame('I', 5, []byte("there"))
+	took := int64(0)
+	for took < 11 {
+		took += *a.event(5, "took").Size
+	}
+	a.send(5, `{"op":"eof"}`)
+	a.event(5, "eof")
+	var answer []byte
+	for _, h := range a.held {
+		if h.kind == 'O' && h.tab == 5 {
+			answer = append(answer, h.payload...)
+		}
+	}
+	expect(t, string(answer), "HELLO THERE")
+	a.reply(a.ask(5, `{"op":"close"}`))
+	// Nothing listens on a port that was just let go of: the app is told why not.
+	listener.Close()
+	if m := a.reply(a.ask(6, `{"op":"dial","host":"127.0.0.1","port":`+port+`}`)); m.Result != "refused" || m.Note == nil {
+		t.Errorf("a port nothing listens on: %+v", m)
+	}
+}
+
+// Closing the tab a program was started in leaves the program that has a tab of its own
+// alone; closing its own tab hangs up on it.
+func TestAProgramInItsOwnTabEndsWithThatTab(t *testing.T) {
+	a := startApp(t, nil)
+	a.open(1, "/")
+	a.reply(a.ask(1, `{"op":"exec","cols":80,"rows":24,"argv":`+argv("/bin/sh", "-c", "echo $$; exec sleep 300")+`}`))
+	said := a.next("the program's number", func(h heard) bool { return h.kind == 'O' && h.tab == 1 })
+	pid, err := strconv.Atoi(strings.TrimSpace(string(said.payload)))
+	if err != nil {
+		t.Fatalf("no number in %q", said.payload)
+	}
+	expect(t, a.reply(a.ask(1, `{"op":"move","tab":7}`)).Result, "moved")
+	a.reply(a.ask(1, `{"op":"close"}`))
+	a.reply(a.ask(7, `{"op":"plan","text":"ls"}`))
+	if !alive(pid) {
+		t.Fatalf("the program went with the tab it had left")
+	}
+	a.reply(a.ask(7, `{"op":"close"}`))
+	eventually(t, "the program has ended", func() bool { return !alive(pid) })
 }
 
 // The case a timer loses: the program prints, the app is not reading, the program prints

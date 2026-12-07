@@ -340,6 +340,68 @@ public final class TerminalView: MTKView, MTKViewDelegate {
                       width: CGFloat(columns.count) * cell.width, height: cell.height)
     }
 
+    // MARK: Links
+
+    /// Called with a web address in the output that was clicked.
+    public var onLinkClick: ((URL) -> Void)?
+    /// The link the mouse went down on: a click is that and coming up on the same one.
+    private var pressedLink: URL?
+    private var linkTracking: NSTrackingArea?
+
+    /// The web address drawn at a point of the view, if one is. One that was too long for
+    /// its row and goes on in the next is one address: the rows of a line are read together.
+    public func link(at point: NSPoint) -> URL? {
+        guard let frame = lastFrame else { return nil }
+        let cell = cellSize
+        let top = CGFloat(renderer?.rowWindow?.lowerBound ?? 0) + scrollFraction
+        let row = Int(((point.y - contentInsets.top) / cell.height + top).rounded(.down)) - frame.firstRow
+        let column = Int(((point.x - contentInsets.left) / cell.width).rounded(.down))
+        guard frame.cells.indices.contains(row), frame.cells[row].indices.contains(column), !frame.cells[row][column].isBlank else { return nil }
+        // The line the row is part of: the rows before it that go on, and those it goes on in.
+        func goesOn(_ row: Int) -> Bool { frame.wraps.indices.contains(row) && frame.wraps[row] }
+        var first = row, last = row
+        while first > 0, goesOn(first - 1) { first -= 1 }
+        while last + 1 < frame.cells.count, goesOn(last) { last += 1 }
+        // The line as text, and where in it the clicked cell's character starts.
+        var text = ""
+        var clicked = 0
+        for index in first...last {
+            for (x, cell) in frame.cells[index].enumerated() {
+                if index == row, x == column { clicked = text.utf16.count }
+                text += cell.isBlank ? " " : cell.text
+            }
+        }
+        return LinkFinder.links(in: text).first { NSLocationInRange(clicked, $0.range) }?.url
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        pressedLink = link(at: convert(event.locationInWindow, from: nil))
+        if pressedLink == nil { super.mouseDown(with: event) }
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        guard let pressed = pressedLink else { return super.mouseUp(with: event) }
+        pressedLink = nil
+        if link(at: convert(event.locationInWindow, from: nil)) == pressed { onLinkClick?(pressed) }
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let linkTracking { removeTrackingArea(linkTracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        linkTracking = area
+    }
+
+    /// Over a link the pointer is a hand, as over a link anywhere.
+    public override func mouseMoved(with event: NSEvent) {
+        (link(at: convert(event.locationInWindow, from: nil)) == nil ? NSCursor.arrow : NSCursor.pointingHand).set()
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        NSCursor.arrow.set()
+    }
+
     // MARK: Scrolling
 
     /// Sub-row part of the scroll position, in rows (0..<1).

@@ -52,6 +52,8 @@ public struct TerminalFrame: Sendable {
     /// Viewport row of cells[0]: negative when overscan rows above the viewport are included.
     public var firstRow: Int
     public var cells: [[FrameCell]]
+    /// For each row of `cells`: its line was too long for it, and goes on in the next row.
+    public var wraps: [Bool] = []
     public var background: RGB
     public var foreground: RGB
     public var cursor: FrameCursor
@@ -299,6 +301,7 @@ public final class TerminalEngine {
         ghostty_render_state_get(renderState, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &self.rowIterator)
 
         var cells: [[FrameCell]] = []
+        var wraps: [Bool] = []
         cells.reserveCapacity(Int(rowCount))
         var utf8 = [UInt8](repeating: 0, count: 64)
         while ghostty_render_state_row_iterator_next(rowIterator) {
@@ -358,6 +361,12 @@ public final class TerminalEngine {
                 x += 1
             }
             cells.append(row)
+            var raw: GhosttyRow = 0
+            var wrapped = false
+            if ghostty_render_state_row_get(rowIterator, GHOSTTY_RENDER_STATE_ROW_DATA_RAW, &raw) == GHOSTTY_SUCCESS {
+                ghostty_row_get(raw, GHOSTTY_ROW_DATA_WRAP, &wrapped)
+            }
+            wraps.append(wrapped)
         }
         // The frame holds every row: nothing in the render state is left to draw.
         ghostty_render_state_clean(renderState)
@@ -371,7 +380,7 @@ public final class TerminalEngine {
             style: Int(cur.visual_style.rawValue),
             color: colors.cursor_has_value ? RGB(colors.cursor) : nil)
         return TerminalFrame(
-            columns: Int(cols), rows: Int(rowCount), firstRow: -Int(overscan.above), cells: cells,
+            columns: Int(cols), rows: Int(rowCount), firstRow: -Int(overscan.above), cells: cells, wraps: wraps,
             background: bgDefault, foreground: fgDefault, cursor: cursor)
     }
 }
