@@ -5,6 +5,22 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.7.0
+
+### New
+
+- **Swiftty has its own list of hosts.** The Hosts menu, the ⇧⌘T picker and Settings offer This Mac and the hosts you have added, no longer every entry of your ssh config: an alias that is only there for git stays out. **Add Host** offers the entries of your ssh config that are not on the list yet, or takes a new host's address and writes its entry into `~/.ssh/swiftty_config`, which `~/.ssh/config` includes by one line at its top (the rest of the file is left as it is).
+- **A host you only have a password for.** Give Add Host the password and Swiftty makes a key for the host, installs it there, checks that it signs in and names it in the host's entry; from then on the host connects without a password. A server this Mac has not seen is trusted only after you have agreed to its fingerprint.
+- **Connect Once.** The Hosts menu, the picker's second row and the Add Host sheet open a tab on a host without adding it to the list, with a key or with a password.
+- **`ssh host` opens a tab.** On a tab of this Mac, `ssh host` (with or without `-p`) opens the sheet that connects, and the host gets a tab of its own. ⇧Return, or Use ssh Here in the sheet, runs the ssh program in the tab instead, and any other ssh line is the program's as before.
+- **Shortcuts can be changed.** Settings › Shortcuts lists the commands of the File, Shell, Tabs and Panes menus: click one and press the keys it should have, or Delete to leave it without any. A shortcut another command has is taken from that command, and the pane says so. A changed row can be reset, and so can all of them. The menus, the tooltips and the prompt's hint show the shortcut in use.
+- **Older commands come up in a list.** ↑ at the prompt shows the commands you have run in the list completions come up in, oldest first: ↑ and ↓ go through them, Return runs the one on the line, a click puts a row's command on the line, and Escape brings back what you were typing.
+
+### Changed
+
+- **The list of hosts starts empty.** Hosts from your ssh config are no longer listed by themselves, and hosts added by hand in an earlier version are not carried over: add the ones you use with Add Host (Settings › Hosts, or the Hosts menu).
+- A listed host whose ssh config entry is gone stays in Settings, marked, and is offered nowhere else. Removing a host Swiftty wrote asks whether its entry and its key go too.
+
 ## 0.6.0
 
 ### New
