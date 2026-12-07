@@ -5,6 +5,23 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.8.0
+
+### New
+
+- **Swiftty lives in the menu bar.** It keeps running after its last window closes, with an item in the menu bar (the arrow of its icon) that opens a new window, shows the Quick Terminal, opens Settings and quits Swiftty, so the Quick Terminal's hotkey always works.
+- **Start at login.** Settings › General › When you log in: Don't start Swiftty (as before), Only the menu bar (no window, just the menu bar item and the Quick Terminal's hotkey), or Open a window. Swiftty appears in System Settings › General › Login Items, where it can be turned off too.
+
+### Changed
+
+- **Hide the Dock icon when no window is open** is in Settings › General, and works with the Quick Terminal off too: the menu bar item is the way back.
+- **Swiftty says when macOS keeps it off the local network.** macOS lets an app reach machines on the local network only once you allow it, and until then ssh only says "No route to host". When that is why a host can't be reached, Swiftty says so and where in System Settings to allow it.
+
+### Fixed
+
+- **A tab that can't reach its host says why.** When ssh can't connect, the tab stays the host's and says why in place of the prompt, as a tab whose connection ended does. (It used to turn into a tab of this Mac while still listed under the host, so a command typed there ran on this Mac.)
+- **Showing the Quick Terminal no longer quits Swiftty.** Its panel could keep growing by the menu bar's height until the app stopped.
+
 ## 0.7.0
 
 ### New
@@ -15,18 +32,11 @@ that has no section here.
 - **`ssh host` opens a tab.** On a tab of this Mac, `ssh host` (with or without `-p`) opens the sheet that connects, and the host gets a tab of its own. ⇧Return, or Use ssh Here in the sheet, runs the ssh program in the tab instead, and any other ssh line is the program's as before.
 - **Shortcuts can be changed.** Settings › Shortcuts lists the commands of the File, Shell, Tabs and Panes menus: click one and press the keys it should have, or Delete to leave it without any. A shortcut another command has is taken from that command, and the pane says so. A changed row can be reset, and so can all of them. The menus, the tooltips and the prompt's hint show the shortcut in use.
 - **Older commands come up in a list.** ↑ at the prompt shows the commands you have run in the list completions come up in, oldest first: ↑ and ↓ go through them, Return runs the one on the line, a click puts a row's command on the line, and Escape brings back what you were typing.
-- **Swiftty lives in the menu bar.** It keeps running after its last window closes, with an item in the menu bar (the arrow of its icon) that opens a new window, shows the Quick Terminal, opens Settings and quits Swiftty, so the Quick Terminal's hotkey always works.
-- **Start at login.** Settings › General › When you log in: Don't start Swiftty (as before), Only the menu bar (no window, just the menu bar item and the Quick Terminal's hotkey), or Open a window. Swiftty appears in System Settings › General › Login Items, where it can be turned off too.
 
 ### Changed
 
 - **The list of hosts starts empty.** Hosts from your ssh config are no longer listed by themselves, and hosts added by hand in an earlier version are not carried over: add the ones you use with Add Host (Settings › Hosts, or the Hosts menu).
 - A listed host whose ssh config entry is gone stays in Settings, marked, and is offered nowhere else. Removing a host Swiftty wrote asks whether its entry and its key go too.
-- **Hide the Dock icon when no window is open** is in Settings › General, and works with the Quick Terminal off too: the menu bar item is the way back.
-
-### Fixed
-
-- **Showing the Quick Terminal no longer quits Swiftty.** Its panel could keep growing by the menu bar's height until the app stopped.
 
 ## 0.6.0
 
