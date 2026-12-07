@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -405,4 +406,48 @@ func TestBringsAShellsSetupOver(t *testing.T) {
 	expect(t, []string{s.Env["PATH"], s.Env["EDITOR"], s.Env["GOPATH"], s.Env["MSG"], s.Env["TERM"], s.Env["ZSH"]},
 		[]string{"/home/me/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin", "nvim", "/home/me/go", "it's", "xterm", ""})
 	expect(t, s.Aliases, map[string]string{"ll": "ls -alF", "..": "cd ..", "say": "echo 'hi'"})
+}
+
+func TestSshThatOnlyNamesAHostIsTheAppsOwn(t *testing.T) {
+	for line, want := range map[string]string{
+		"devbox":                  "devbox",
+		"me@devbox":               "me@devbox",
+		"-p 2222 me@devbox":       "me@devbox:2222",
+		"me@devbox -p 2222":       "me@devbox:2222",
+		"-p 22 me@2001:db8::1":    "me@[2001:db8::1]:22",
+		"ssh://me@devbox:2222":    "ssh://me@devbox:2222",
+		"":                        "",
+		"me@devbox ls":            "",
+		"-v me@devbox":            "",
+		"-p me@devbox":            "",
+		"-p 0 me@devbox":          "",
+		"-p 22 -p 23 me@devbox":   "",
+		"-p 22 ssh://me@devbox":   "",
+		"-L 8080:localhost:80 me": "",
+	} {
+		got, plain := sshDestination(strings.Fields(line))
+		expect(t, []any{line, got, plain}, []any{line, want, want != ""})
+	}
+
+	s := &Shell{Cwd: "/", Chosen: map[string]string{}, Aliases: map[string]string{}, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+	// On a server's tab, ssh is the program whatever the line says.
+	p := s.plan("ssh me@devbox")
+	expect(t, []any{p.Action, p.Path, len(p.Choices)}, []any{"run", "/usr/bin/ssh", 0})
+	// On the app's machine, a line that only names a host opens a tab there; Option-Tab
+	// reaches the program.
+	s.OpensHosts = true
+	p = s.plan("ssh -p 2222 me@devbox")
+	expect(t, []any{p.Action, p.Name, p.Choices}, []any{"builtin", "ssh", []string{"builtin", "/usr/bin/ssh"}})
+	p = s.asTyped("ssh me@devbox", s.cycle)
+	expect(t, []any{p.Action, p.Path}, []any{"run", "/usr/bin/ssh"})
+	s.Chosen = map[string]string{}
+	// For one line the program can be asked for, and the name keeps what it means.
+	p = s.asProgram("ssh me@devbox")
+	expect(t, []any{p.Action, p.Path, p.args}, []any{"run", "/usr/bin/ssh", []string{"me@devbox"}})
+	expect(t, []any{s.plan("ssh me@devbox").Action, len(s.Chosen)}, []any{"builtin", 0})
+	expect(t, s.asProgram("export A=1").Action, "builtin")
+	// Anything more is for the program.
+	expect(t, s.plan("ssh me@devbox uptime").Action, "run")
+	expect(t, s.plan("ssh -v me@devbox").Action, "run")
+	expect(t, s.plan("ssh").Action, "run")
 }

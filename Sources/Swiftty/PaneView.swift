@@ -767,6 +767,8 @@ struct PromptHint: View {
         case "builtin":
             let what = ["cd": "Change folder", "edit": "Open in Swiftty's editor", "view": "Show in Swiftty's viewer",
                         "browse": "Browse the folder's files"]
+            // (For `ssh host` the other meaning is the ssh program, which has a key of its own.)
+            if plan.offersProgram { return ("swift", "Opens a tab on the host · ⇧↩ runs ssh here", .secondary) }
             return ("swift", (what[plan.name ?? ""] ?? "Swiftty's own \(plan.name ?? "command")") + others, .secondary)
         case "assign":
             return ("equal.circle", "Sets " + (plan.names ?? []).joined(separator: ", "), .secondary)
@@ -792,7 +794,9 @@ struct PromptHint: View {
                 .frame(height: PromptTextView.lineHeight)
                 .contentTransition(.opacity)
                 .animation(.snappy(duration: 0.15), value: content.text)
-                .help("Return runs the line this way. ⌘Return runs it in \(pane.context.shellName).")
+                .help(plan.offersProgram
+                      ? "Return connects to the host in a tab of Swiftty's own. ⇧Return runs the ssh program in this tab."
+                      : "Return runs the line this way. ⌘Return runs it in \(pane.context.shellName).")
         }
     }
 }

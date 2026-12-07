@@ -71,8 +71,8 @@ import Testing
         var tab: PromptController.Tab {
             PromptController.Tab(
                 plan: { _, _ in ShellPlan() },
-                submit: { text, inShell, done in
-                    self.submitted.append((text, inShell))
+                submit: { text, way, done in
+                    self.submitted.append((text, way == .inShell))
                     self.waiting.append(done)
                 },
                 shell: { ShellSnapshot(cwd: "/work", home: "/home/me", isLocal: true, lastExitCode: nil, environment: [:]) },

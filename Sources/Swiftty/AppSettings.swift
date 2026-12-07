@@ -55,12 +55,6 @@ struct Hotkey: Codable, Equatable, Sendable {
     }
 }
 
-/// A host the person added by hand (the rest come from ~/.ssh/config).
-struct SavedHost: Codable, Hashable {
-    var name: String
-    var destination: String
-}
-
 /// Where preferences are kept: UserDefaults in the app, a dictionary in tests.
 protocol SettingsStorage {
     func object(forKey key: String) -> Any?
@@ -69,35 +63,37 @@ protocol SettingsStorage {
 
 extension UserDefaults: SettingsStorage {}
 
-/// The hosts added in Swiftty, as the preferences keep them.
-struct SavedHostsStore {
-    static let key = "hosts"
+/// Swiftty's own list of hosts, as the preferences keep it: the names the ssh config
+/// knows them by, in the order they were added.
+///
+/// (Versions up to 0.6.0 kept the hosts added by hand under "hosts", and listed every
+/// ssh config entry beside them. That list is not read: this one starts empty.)
+struct HostListStore {
+    static let key = "hostList"
     /// Where a list that couldn't be read is put, so that saving a new list loses nothing.
-    static let unreadableKey = "hosts.unreadable"
+    static let unreadableKey = "hostList.unreadable"
 
     let storage: any SettingsStorage
 
     struct Loaded: Equatable {
-        var hosts: [SavedHost] = []
+        var hosts: [String] = []
         /// Why the saved list couldn't be used, when there was one.
         var problem: String?
     }
 
     func load() -> Loaded {
         guard let stored = storage.object(forKey: Self.key) else { return Loaded() }
-        do {
-            guard let data = stored as? Data else { throw CocoaError(.coderInvalidValue) }
-            return Loaded(hosts: try JSONDecoder().decode([SavedHost].self, from: data))
-        } catch {
+        guard let hosts = stored as? [String] else {
             // The list starts empty, and the next host added is saved over what is there:
             // keep what couldn't be read beside it.
             storage.set(stored, forKey: Self.unreadableKey)
-            return Loaded(problem: "The hosts you added before couldn't be read. They are kept in Swiftty's settings as “\(Self.unreadableKey)”. (\(error.localizedDescription))")
+            return Loaded(problem: "Your list of hosts couldn't be read. What was saved is kept in Swiftty's settings as “\(Self.unreadableKey)”.")
         }
+        return Loaded(hosts: hosts)
     }
 
-    func save(_ hosts: [SavedHost]) throws {
-        storage.set(try JSONEncoder().encode(hosts), forKey: Self.key)
+    func save(_ hosts: [String]) {
+        storage.set(hosts, forKey: Self.key)
     }
 }
 
@@ -131,21 +127,16 @@ final class AppSettings {
     /// The version whose release notes the person has been shown (nil before the first launch is over).
     var notesSeenFor: String? { didSet { storage.set(notesSeenFor, forKey: "notesSeenFor") } }
 
-    /// The hosts added in Swiftty (the rest come from ~/.ssh/config).
-    var savedHosts: [SavedHost] {
+    /// Swiftty's own list of hosts: the ssh config names of the machines the menus offer.
+    var hostList: [String] {
         didSet {
-            do {
-                try SavedHostsStore(storage: storage).save(savedHosts)
-                // The list as it is now is saved: whatever was wrong with it before is over.
-                savedHostsProblem = nil
-            } catch {
-                savedHostsProblem = "The host list couldn't be saved. (\(error.localizedDescription))"
-            }
+            HostListStore(storage: storage).save(hostList)
+            // The list as it is now is saved: whatever was wrong with it before is over.
+            hostListProblem = nil
         }
     }
-    /// What is wrong with the saved list of added hosts right now (it couldn't be read, or
-    /// the last change to it couldn't be saved), for Settings to show.
-    private(set) var savedHostsProblem: String?
+    /// Why the saved host list couldn't be read, until a new one is saved, for Settings to show.
+    private(set) var hostListProblem: String?
 
     /// - Parameter storage: where the preferences are kept (a dictionary in tests).
     init(storage: any SettingsStorage = UserDefaults.standard) {
@@ -162,9 +153,9 @@ final class AppSettings {
         // Someone who used Swiftty before it had release notes has seen none of them.
         notesSeenFor = storage.object(forKey: "notesSeenFor") as? String ?? (onboarded ? "" : nil)
         hotkey = (storage.object(forKey: "hotkey") as? Data).flatMap { try? JSONDecoder().decode(Hotkey.self, from: $0) } ?? .default
-        let saved = SavedHostsStore(storage: storage).load()
-        savedHosts = saved.hosts
-        savedHostsProblem = saved.problem
+        let saved = HostListStore(storage: storage).load()
+        hostList = saved.hosts
+        hostListProblem = saved.problem
         TerminalEngine.optionComposes = !optionIsMeta
     }
 }

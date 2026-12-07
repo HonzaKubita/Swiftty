@@ -36,7 +36,7 @@ struct BackendTests {
 
     /// A backend with a home folder of its own, so the tests don't see the real startup file.
     /// - Parameter startupFile: what its ~/.swifttyrc holds; nil for none.
-    private func start(cwd: String, startupFile: String? = nil, extra: [String: String] = [:]) throws -> (BackendConnection, Listener, home: URL) {
+    private func start(cwd: String, startupFile: String? = nil, extra: [String: String] = [:], local: Bool? = nil) throws -> (BackendConnection, Listener, home: URL) {
         let binary = try #require(Backend.binary(for: Backend.localPlatform), "run scripts/build-backend.sh first")
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("swiftty-home-\(UUID().uuidString)").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -44,7 +44,7 @@ struct BackendTests {
         let environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "USER": NSUserName()].merging(extra) { $1 }
         let listener = Listener()
         let connection = BackendConnection(on: try BackendLink(executable: binary.path, environment: environment)) { listener.heard($0) }
-        connection.send(BackendRequest(op: "init", cwd: cwd))
+        connection.send(BackendRequest(op: "init", cwd: cwd, local: local))
         return (connection, listener, home)
     }
 
@@ -194,6 +194,27 @@ struct BackendTests {
         let second = await backend.ask(BackendRequest(op: "cycle", text: "view x"))?.plan
         #expect(second?.action == "run" && second?.path == home.path + "/view" && second?.choice == 1)
         backend.close()
+    }
+
+    @Test func sshToAHostIsSwifttysOwnOnTheAppsMachine() async throws {
+        let (backend, listener, _) = try start(cwd: "/", local: true)
+        await listener.wait { listener.messages.contains { $0.ev == "ready" } }
+        func plan(_ line: String) async -> ShellPlan? { await backend.ask(BackendRequest(op: "plan", text: line))?.plan }
+        func run(_ line: String) async -> BackendMessage? { await backend.ask(BackendRequest(op: "run", text: line, cols: 80, rows: 24)) }
+        // A line that only names a host: the app is asked to connect, and nothing runs.
+        #expect(await plan("ssh me@devbox")?.action == "builtin")
+        let asked = await run("ssh -p 2222 me@devbox")
+        #expect(asked?.result == "connect" && asked?.path == "me@devbox:2222")
+        // Anything more is the ssh program's.
+        let program = await plan("ssh me@devbox uptime")
+        #expect(program?.action == "run" && program?.path == "/usr/bin/ssh")
+        backend.close()
+
+        // On a server's tab, ssh is always the program: the server is where it connects from.
+        let (server, heard, _) = try start(cwd: "/")
+        await heard.wait { heard.messages.contains { $0.ev == "ready" } }
+        #expect(await server.ask(BackendRequest(op: "plan", text: "ssh me@devbox"))?.plan?.action == "run")
+        server.close()
     }
 
     @Test func theFileBrowsersRequests() async throws {

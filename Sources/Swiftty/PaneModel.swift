@@ -153,6 +153,9 @@ final class PaneModel {
 
     /// Called once when the tab should close (`exit`, or the ssh it was opened for ended).
     @ObservationIgnored var onExit: (() -> Void)?
+    /// Called when `ssh host` was run as Swiftty's own command: the person is to be walked
+    /// through connecting to that host (as typed: `host`, `user@host`, `user@host:port`).
+    @ObservationIgnored var onConnect: ((String) -> Void)?
     /// Called to show a file in a pane of its own beside this one (the file browser's "open beside").
     @ObservationIgnored var onOpenBeside: ((OpenDocument) -> Void)?
     /// The pane is there for one file (it was opened beside another pane to show it): it
@@ -239,9 +242,9 @@ final class PaneModel {
     /// they are the same whichever view shows them.
     @ObservationIgnored private(set) lazy var prompt = PromptController(history: history, tab: PromptController.Tab(
         plan: { [weak self] text, cycle in await self?.plan(text, cycle: cycle) ?? ShellPlan() },
-        submit: { [weak self] text, inShell, done in
+        submit: { [weak self] text, way, done in
             guard let self else { done(false); return }
-            self.submit(text, inShell: inShell, done: done)
+            self.submit(text, inShell: way == .inShell, asProgram: way == .asProgram, done: done)
         },
         shell: { [weak self] in
             self?.shell ?? ShellSnapshot(cwd: "/", home: NSHomeDirectory(), isLocal: true, lastExitCode: nil, environment: [:])
@@ -429,7 +432,7 @@ final class PaneModel {
             if let self, let connection = own.connection { self.heard(event, from: connection) }
         }
         own.connection = connection
-        connection.send(BackendRequest(op: "init", cwd: cwd, lang: Backend.language))
+        connection.send(BackendRequest(op: "init", cwd: cwd, lang: Backend.language, local: machine == HostModel.localId ? true : nil))
         return connection
     }
 
@@ -687,7 +690,7 @@ final class PaneModel {
     /// - Parameters:
     ///   - inShell: hand the whole line to the real shell, whatever it is (⌘Return).
     ///   - remembered: the line goes into the history, as one that was typed does.
-    func submit(_ text: String, inShell: Bool = false, remembered: Bool = true, done: (@MainActor (Bool) -> Void)? = nil) {
+    func submit(_ text: String, inShell: Bool = false, asProgram: Bool = false, remembered: Bool = true, done: (@MainActor (Bool) -> Void)? = nil) {
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // While a file is open over the pane nothing runs: opening another would drop what was typed into it.
         guard status == .live, shellState == .prompt, session == nil, browser == nil, let backend else { done?(false); return }
@@ -696,6 +699,7 @@ final class PaneModel {
         request.op = "run"
         request.text = line
         request.shell = inShell
+        request.program = asProgram ? true : nil
         backend.request(request) { [weak self] message in
             guard let self, let message else { done?(false); return }
             switch message.result {
@@ -713,6 +717,13 @@ final class PaneModel {
                 if remembered { self.history.add(line) }
                 self.clearScreen()
                 self.atPrompt()
+            case "connect":
+                // `ssh host`, as Swiftty's own command: a tab on that host, by way of the
+                // sheet that connects.
+                if remembered { self.history.add(line) }
+                guard let host = message.path else { break }
+                self.note(line, BlockNote(symbol: "server.rack", text: "Connect to \(host) in a tab of its own"))
+                self.onConnect?(host)
             case "browse":
                 // The file browser opens over the pane, on the tab's folder.
                 if remembered { self.history.add(line) }
@@ -742,6 +753,13 @@ final class PaneModel {
             }
             done?(true)
         }
+    }
+
+    /// Run the ssh program in this pane, to a host the person chose not to open in a tab
+    /// of its own.
+    func runSSH(to destination: String) {
+        guard status == .live, shellState == .prompt, session == nil, browser == nil else { return }
+        execute([SSH.executable, "--", destination], shown: "ssh " + destination)
     }
 
     /// Start a program by its arguments, past the command line (the ssh that connects).

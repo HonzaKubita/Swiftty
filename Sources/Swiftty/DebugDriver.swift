@@ -47,12 +47,14 @@ import TerminalKit
 ///                         Rename… in its chip's menu does (`type NAME\n` then names it)
 ///     restore             bring the first command on the front tab's shelf back into the pane
 ///     tabs N              open N more tabs on the front tab's host, waiting for each to take a `run`
-///     host NAME           open a tab on that host (an ssh destination) in the front window. (With
+///     host NAME           open a tab on that host (an ssh destination, on Swiftty's list or not) in the front
+///                         window. (With
 ///                         SWIFTTY_DEBUG_SSH naming a stand-in for ssh, no server is needed.)
 ///     quick               show or hide the Quick Terminal, as its hotkey does
 ///     settings PANE       open Settings on a pane, by its title ("Plugins", "Quick Terminal")
 ///     startupfile         show the startup file's sheet, as Shell › Startup File… does (through
 ///                         the model, not the menu)
+///     addhost             show the Add Host sheet on the front window, as Add Host… in the Hosts menu does
 ///     install ID          install that plugin from the repository, once its list has loaded
 ///     sidebar             show or hide the front window's sidebar
 ///     closewindows        close every normal window
@@ -146,7 +148,7 @@ enum DebugDriver {
             await openTabs(Int(rest) ?? 1, model: model)
         case "host":
             guard let state = front(model), SSH.isValidDestination(rest) else { log("HOST \(rest) NOT OPENED"); break }
-            state.newTab(on: model.host("ssh:" + rest) ?? HostModel(name: rest, destination: rest, source: .added))
+            state.newTab(on: model.host(HostModel.id(of: rest)) ?? HostModel(name: rest))
         case "quick":
             model.quick?.toggle()
         case "settings":
@@ -157,6 +159,8 @@ enum DebugDriver {
             log("SETTINGS \(rest) \(found == nil ? "NOT FOUND" : "ok")")
         case "startupfile":
             front(model)?.showStartupFile()
+        case "addhost":
+            front(model)?.present(.addHost)
         case "install":
             await install(rest)
         case "sidebar":

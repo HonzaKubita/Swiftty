@@ -19,6 +19,9 @@ final class TabModel: Identifiable, Hashable {
     var icon: String?
     /// The last pane is gone: the tab is to go too.
     @ObservationIgnored var onEmpty: (() -> Void)?
+    /// A pane ran `ssh host` as Swiftty's own command: the window is to walk the person
+    /// through connecting to that host.
+    @ObservationIgnored var onConnect: ((ConnectRequest) -> Void)?
 
     let host: HostModel
 
@@ -58,6 +61,9 @@ final class TabModel: Identifiable, Hashable {
         // `exit`, or what the pane was there for is done: the pane goes.
         new.onExit = { [weak self, weak new] in
             if let self, let new { self.close(new) }
+        }
+        new.onConnect = { [weak self, weak new] host in
+            self?.onConnect?(ConnectRequest(connectTo: host, pane: new))
         }
         new.onOpenBeside = { [weak self, weak new] document in
             if let self, let new { self.open(document, beside: new) }
@@ -152,6 +158,16 @@ struct WindowRequest: Codable, Hashable {
     var token = UUID()
 }
 
+/// A host to connect to, for the sheet that walks the person through it.
+struct ConnectRequest {
+    /// The host as far as it is known: `host`, `user@host`, `user@host:port`, or nothing yet.
+    var connectTo = ""
+    /// The pane `ssh host` was typed in, when that is where this comes from: the ssh
+    /// program can be run there instead.
+    weak var pane: PaneModel?
+    let id = UUID()
+}
+
 /// What a window shows over itself: one sheet at a time.
 enum WindowSheet: Identifiable {
     case welcome
@@ -159,6 +175,7 @@ enum WindowSheet: Identifiable {
     /// `offered`: Swiftty brought it up itself (the one-time offer); the person didn't ask.
     case startupFile(StartupFile, offered: Bool)
     case addHost
+    case connect(ConnectRequest)
 
     var id: String {
         switch self {
@@ -166,6 +183,7 @@ enum WindowSheet: Identifiable {
         case .whatsNew(let version): "whatsNew:" + version
         case .startupFile(let file, _): "startupFile:" + file.id.uuidString
         case .addHost: "addHost"
+        case .connect(let request): "connect:" + request.id.uuidString
         }
     }
 }
@@ -349,15 +367,23 @@ final class WindowState {
         newTab(on: selectedTab?.host ?? app.local)
     }
 
+    /// What a tab asks of the window it is in.
+    private func adopt(_ tab: TabModel) {
+        tab.onEmpty = { [weak self, weak tab] in
+            if let self, let tab { self.remove(tab) }
+        }
+        tab.onConnect = { [weak self] request in
+            self?.present(.connect(request))
+        }
+    }
+
     @discardableResult
     func newTab(on host: HostModel) -> TabModel {
         // Next to a tab on this Mac, start in its folder. (Another machine's folder is only
         // known once the backend runs there.)
         let cwd = selectedTab.flatMap { $0.host.id == host.id && host.isLocal ? $0.pane.cwd : nil }
         let tab = TabModel(host: host, cwd: cwd)
-        tab.onEmpty = { [weak self, weak tab] in
-            if let self, let tab { self.remove(tab) }
-        }
+        adopt(tab)
         // Next to the host's other tabs.
         if let last = tabs.lastIndex(where: { $0.host.id == host.id }) {
             tabs.insert(tab, at: last + 1)
@@ -547,9 +573,7 @@ final class WindowState {
         let order = Self.order(of: tabs.map { ($0.id, $0.host.id) }, dropping: (tab.id, tab.host.id), beside: target?.id, after: after)
         if source !== self {
             source.remove(tab)
-            tab.onEmpty = { [weak self, weak tab] in
-                if let self, let tab { self.remove(tab) }
-            }
+            adopt(tab)
             isEmpty = false
         }
         let all = tabs.filter { $0 != tab } + [tab]
@@ -572,8 +596,14 @@ final class WindowState {
 @MainActor
 @Observable
 final class AppModel {
-    /// This Mac first, then ssh hosts.
+    /// The machines tabs can be opened on: this Mac, then the hosts on Swiftty's list that
+    /// the ssh config knows.
     private(set) var hosts: [HostModel]
+    /// The hosts on Swiftty's list that the ssh config no longer names. They are offered
+    /// nowhere until their entry is back.
+    private(set) var missingHosts: [MissingHost] = []
+    /// What the ssh config names that is not on Swiftty's list: what Add Host offers.
+    private(set) var unlistedHosts: [SSHConfig.Entry] = []
     let local: HostModel
     let history = CommandHistory.shared
     let settings: AppSettings
@@ -587,9 +617,15 @@ final class AppModel {
     /// The Quick Terminal, from the moment the app has launched.
     var quick: QuickTerminalController?
 
-    /// - Parameter settings: the app's preferences (ones of their own in tests).
-    init(settings: AppSettings = .shared) {
+    /// The ssh configuration hosts are read from and written to.
+    let sshConfig: SSHConfig
+
+    /// - Parameters:
+    ///   - settings: the app's preferences (ones of their own in tests).
+    ///   - sshConfig: the ssh configuration (one in a scratch folder in tests).
+    init(settings: AppSettings = .shared, sshConfig: SSHConfig = SSHConfig()) {
         self.settings = settings
+        self.sshConfig = sshConfig
         let local = HostModel()
         self.local = local
         hosts = [local]
@@ -600,42 +636,130 @@ final class AppModel {
 
     func host(_ id: String) -> HostModel? { hosts.first { $0.id == id } }
 
-    /// Read the host list again: the ones added in Swiftty, then ~/.ssh/config's.
+    /// A host on Swiftty's list whose ssh config entry is gone.
+    struct MissingHost: Identifiable, Equatable {
+        var name: String
+        /// Its entry is still in Swiftty's own file, which the ssh config no longer
+        /// includes: including the file again brings the host back.
+        var canBeIncludedAgain: Bool
+        var id: String { name }
+    }
+
+    /// Read the hosts again: Swiftty's list, against what the ssh config names now.
     /// Hosts already known keep their model, so open tabs and what's known about them stay.
     func refreshHosts() {
+        let entries = sshConfig.hosts()
         var list = [local]
-        var seen: Set<String> = [local.id]
-        func add(_ name: String, _ destination: String, _ source: HostModel.Source, _ address: String?) {
-            let id = "ssh:" + destination
-            guard seen.insert(id).inserted else { return }
-            if let known = host(id), known.source == source, known.name == name, known.address == address {
+        var missing: [MissingHost] = []
+        var detached: Set<String>?
+        for name in settings.hostList {
+            guard let entry = entries.first(where: { $0.alias == name }) else {
+                // (Swiftty's own file is read only when a host is missing.)
+                let own = detached ?? Set(sshConfig.ownHosts().map(\.alias))
+                detached = own
+                missing.append(MissingHost(name: name, canBeIncludedAgain: own.contains(name)))
+                continue
+            }
+            if let known = host(HostModel.id(of: name)), known.address == entry.address, known.entryIsSwifttys == entry.isOwn {
                 list.append(known)
             } else {
-                list.append(HostModel(name: name, destination: destination, source: source, address: address))
+                list.append(HostModel(name: name, address: entry.address, entryIsSwifttys: entry.isOwn))
             }
         }
-        for saved in settings.savedHosts { add(saved.name, saved.destination, .added, nil) }
-        for entry in SSH.configuredHosts() { add(entry.alias, entry.alias, .sshConfig, entry.address) }
-        if list.map(\.id) != hosts.map(\.id) || !zip(list, hosts).allSatisfy({ $0 === $1 }) { hosts = list }
+        let unlisted = entries.filter { !settings.hostList.contains($0.alias) }
+        if list.count != hosts.count || !zip(list, hosts).allSatisfy({ $0 === $1 }) { hosts = list }
+        if missing != missingHosts { missingHosts = missing }
+        if unlisted != unlistedHosts { unlistedHosts = unlisted }
     }
 
-    struct HostError: Error { var message: String }
-
-    func addHost(name: String, destination: String) throws {
-        let destination = destination.hasPrefix("ssh://") ? String(destination.dropFirst(6)) : destination
-        guard SSH.isValidDestination(destination) else {
-            throw HostError(message: "That doesn't look like something ssh can connect to. Use user@host or a name from your ssh config.")
+    /// Put a host the ssh config names on Swiftty's list.
+    func addHost(_ name: String) throws(HostError) {
+        guard !settings.hostList.contains(name) else { throw HostError(message: "“\(name)” is already in the list.") }
+        guard sshConfig.hosts().contains(where: { $0.alias == name }) else {
+            throw HostError(message: "Your ssh config has no host named “\(name)”.")
         }
-        guard host("ssh:" + destination) == nil else { throw HostError(message: "That host is already in the list.") }
-        settings.savedHosts.append(SavedHost(name: name.isEmpty ? destination : name, destination: destination))
+        settings.hostList.append(name)
         refreshHosts()
     }
 
-    /// Forget a host added in Swiftty. Its open tabs keep running.
-    func removeHost(_ host: HostModel) {
-        guard host.source == .added, let destination = host.destination else { return }
-        settings.savedHosts.removeAll { $0.destination == destination }
+    /// Set up a host the ssh config doesn't know yet: its entry is written into the ssh
+    /// config (Swiftty's file of it), and it goes on the list.
+    /// - Parameters:
+    ///   - connectTo: `host`, `user@host` or `user@host:port`.
+    ///   - name: the name to give it; the host's own when empty.
+    /// - Returns: the name the host is listed by.
+    @discardableResult
+    func addNewHost(connectTo: String, name: String) throws(HostError) -> String {
+        let host = try SSHConfig.NewHost(connectTo: connectTo, name: name)
+        try sshConfig.add(host)
+        // (A name left on the list from an entry that has since gone is this host now.)
+        if !settings.hostList.contains(host.alias) { settings.hostList.append(host.alias) }
         refreshHosts()
+        return host.alias
+    }
+
+    /// Set up a host the ssh config doesn't know yet, for which the person has a password
+    /// and no key: Swiftty makes a key for it, installs it there (signing in with the
+    /// password once), writes the host into the ssh config and puts it on the list.
+    /// - Parameter approved: the host key the person agreed to, after `unknownHost` was thrown.
+    /// - Returns: the name the host is listed by.
+    @discardableResult
+    func addNewHost(connectTo: String, name: String, password: String, approved: HostKey?) async throws(PasswordSignIn.Failure) -> String {
+        let host: SSHConfig.NewHost
+        do {
+            host = try SSHConfig.NewHost(connectTo: connectTo, name: name)
+        } catch {
+            throw .failed(error.message)
+        }
+        let written = try await KeySetup(config: sshConfig).run(host, password: password, approved: approved)
+        if !settings.hostList.contains(written.alias) { settings.hostList.append(written.alias) }
+        refreshHosts()
+        return written.alias
+    }
+
+    /// A machine to open a tab on this once: nothing is written, and it goes on no list.
+    /// With a password, Swiftty signs in first and keeps that connection for the tab, so
+    /// ssh doesn't ask in the tab; without one, ssh asks there as it always does.
+    func visit(connectTo: String, password: String, approved: HostKey?) async throws(PasswordSignIn.Failure) -> HostModel {
+        let host: SSHConfig.NewHost
+        do {
+            // (The name is not used: any that is allowed will do.)
+            host = try SSHConfig.NewHost(connectTo: connectTo, name: "visit")
+        } catch {
+            throw .failed(error.message)
+        }
+        if !password.isEmpty {
+            try await PasswordSignIn(destination: host.destination, password: password, approved: approved)
+                .run(connection: SSH.options(interactive: true), command: "true")
+        }
+        // (A host that is on the list is that host, also when visited.)
+        return self.host(HostModel.id(of: host.destination)) ?? HostModel(visiting: host.destination)
+    }
+
+    /// Take a host off Swiftty's list. Its open tabs keep running, and its ssh config
+    /// entry stays: Add Host offers it again.
+    func removeHost(_ name: String) {
+        settings.hostList.removeAll { $0 == name }
+        refreshHosts()
+    }
+
+    /// Take a host off Swiftty's list and delete the ssh config entry Swiftty wrote for it.
+    /// (Entries in the person's own files are never deleted.)
+    func removeHostAndEntry(_ name: String) throws(HostError) {
+        settings.hostList.removeAll { $0 == name }
+        defer { refreshHosts() }
+        try sshConfig.delete(name)
+    }
+
+    /// Bring Swiftty's own file back into the ssh config, for the hosts in it that went
+    /// missing when its `Include` line was taken out.
+    func includeOwnHostsAgain() throws(HostError) {
+        defer { refreshHosts() }
+        do {
+            try sshConfig.includeOwnFile()
+        } catch {
+            throw HostError(message: "Your ssh config couldn't be changed. (\(error.localizedDescription))")
+        }
     }
 
     // MARK: Windows

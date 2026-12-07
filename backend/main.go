@@ -123,6 +123,10 @@ type request struct {
 	Tab    uint32   `json:"tab"` // move: the number of the tab the running program goes to
 	Host   string   `json:"host"`
 	Port   int      `json:"port"`
+	Local  bool     `json:"local"` // init: the tab is on the machine the app runs on
+	// run: the line's command is the program of that name, though the name means
+	// something of the app's own first.
+	Program bool `json:"program"`
 }
 
 type entry struct {
@@ -916,6 +920,7 @@ func (b *backend) start(r request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	problems := b.setUp(r.Lang)
+	b.shell.OpensHosts = r.Local
 	// The folder the app names when it is one, else home, else the one folder that is
 	// always there.
 	b.shell.Cwd, b.shell.PrevCwd = "/", ""
@@ -969,6 +974,8 @@ func (b *backend) run(r request) message {
 	var p *Plan
 	if r.Shell {
 		p = &Plan{Action: "shell"}
+	} else if r.Program {
+		p = s.asProgram(text)
 	} else {
 		p = s.plan(text)
 	}
@@ -1053,6 +1060,12 @@ func (b *backend) builtin(p *Plan, done func(note) message) message {
 		s.LastExit = 0
 		b.sendState()
 		return m
+	case "ssh":
+		// The app walks the person through connecting, and opens a tab there.
+		destination, _ := sshDestination(p.args)
+		s.LastExit = 0
+		b.sendState()
+		return message{Result: "connect", Path: destination}
 	case "clear":
 		return message{Result: "clear"}
 	case "exit":

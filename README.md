@@ -202,8 +202,13 @@ guessed to be a shell script (start it with `sh script`).
 
 Tabs can run on other machines over ssh, with your keys and `~/.ssh/config`.
 
-- Hosts named in `~/.ssh/config` are listed already.
-- To add another, open the **Hosts** menu at the bottom of the sidebar and choose **Add Host…**, then enter `you@devbox`.
+- Swiftty offers the hosts you add to it: open the **Hosts** menu at the bottom of the sidebar and choose **Add Host…**.
+- The hosts in your `~/.ssh/config` are there to pick from. Entries that are not machines to work on (a `github.com` alias for git) simply stay out of the list.
+- For a new one, enter `you@devbox` (or `you@devbox:2222`). Swiftty writes its `Host` entry into `~/.ssh/swiftty_config` and adds one `Include` line for that file at the top of your `~/.ssh/config`; the rest of your config is left as it is.
+- For a host you only have a password for, type the password too. Swiftty makes a key for that host (`~/.ssh/swiftty_<name>`), installs it there and names it in the host's entry, so ssh does not ask for the password again. A server this Mac has not seen before is shown with its key's fingerprint first.
+- **Connect Once…** (in the Hosts menu, and the last row of the <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> picker) opens a tab on a host without adding it anywhere.
+- Typing `ssh you@devbox` on this Mac's command line opens the same sheet, to connect in a tab of Swiftty's own. <kbd>⇧</kbd> <kbd>Return</kbd> (or **Use ssh Here** in the sheet) runs the ssh program in the tab instead; so does any `ssh` line with options or a command.
+- Hosts are removed in Settings › Hosts.
 
 Press <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> to pick the machine for a new tab, or use the **+** next to a machine's name in the sidebar.
 

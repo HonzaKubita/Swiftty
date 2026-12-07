@@ -1,6 +1,8 @@
 import SwiftUI
 
 /// ⌘⇧T: choose the host a new tab opens on. Type to filter, ↑↓ to move, Return to open.
+/// The second row (the first, when no host matches) connects to a host that is on no
+/// list: the one that was typed, when it could be one.
 struct HostPicker: View {
     let state: WindowState
     @Environment(AppModel.self) private var app
@@ -28,7 +30,7 @@ struct HostPicker: View {
         .onAppear {
             app.refreshHosts()
             // Start on the host the current tab is on.
-            selection = hosts.firstIndex { $0.id == state.selectedTab?.host.id } ?? 0
+            selection = Self.rows(hosts).firstIndex { $0.id == state.selectedTab?.host.id } ?? 0
         }
         .onChange(of: query) { selection = 0 }
     }
@@ -46,30 +48,62 @@ struct HostPicker: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
             Divider()
-            if hosts.isEmpty {
-                Text("No host matches").foregroundStyle(.secondary).padding(14)
-            } else {
-                VStack(spacing: 1) {
-                    ForEach(Array(hosts.enumerated()), id: \.element.id) { i, host in
-                        row(host, selected: i == selection)
-                            .contentShape(Rectangle())
-                            .onTapGesture { selection = i; open(hosts) }
+            let rows = Self.rows(hosts)
+            VStack(spacing: 1) {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { i, row in
+                    Group {
+                        switch row {
+                        case .host(let host):
+                            self.row(symbol: host.symbol, title: host.title, subtitle: host.subtitle, selected: i == selection)
+                        case .connectOnce:
+                            self.row(symbol: "network", title: "Connect Once…",
+                                     subtitle: typedHost.map { "To \($0), without adding it to your hosts" } ?? "To a host that is not in your list",
+                                     selected: i == selection)
+                        }
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture { selection = i; open(hosts) }
                 }
-                .padding(5)
             }
+            .padding(5)
         }
         .frame(width: 420)
         .glassEffect(.regular, in: .rect(cornerRadius: 16))
         .shadow(color: .black.opacity(0.25), radius: 24, y: 10)
     }
 
-    private func row(_ host: HostModel, selected: Bool) -> some View {
+    enum Row: Identifiable {
+        case host(HostModel)
+        case connectOnce
+
+        var id: String {
+            switch self {
+            case .host(let host): host.id
+            case .connectOnce: "connect once"
+            }
+        }
+    }
+
+    /// The rows for these hosts: Connect Once comes second, after the first host (which is
+    /// this Mac while nothing is typed).
+    static func rows(_ hosts: [HostModel]) -> [Row] {
+        var rows = hosts.map(Row.host)
+        rows.insert(.connectOnce, at: min(1, rows.count))
+        return rows
+    }
+
+    /// What was typed, when it could be a host to connect to.
+    private var typedHost: String? {
+        let typed = query.trimmingCharacters(in: .whitespaces)
+        return (try? SSHConfig.NewHost(connectTo: typed, name: "typed")) == nil ? nil : typed
+    }
+
+    private func row(symbol: String, title: String, subtitle: String, selected: Bool) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: host.symbol).frame(width: 20)
+            Image(systemName: symbol).frame(width: 20)
             VStack(alignment: .leading, spacing: 1) {
-                Text(host.title).font(.system(size: 13, weight: .medium))
-                Text(host.subtitle).font(.caption)
+                Text(title).font(.system(size: 13, weight: .medium))
+                Text(subtitle).font(.caption)
                     .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
             }
@@ -85,14 +119,21 @@ struct HostPicker: View {
     }
 
     private func move(_ delta: Int, in hosts: [HostModel]) {
-        guard !hosts.isEmpty else { return }
-        selection = (selection + delta + hosts.count) % hosts.count
+        let rows = hosts.count + 1
+        selection = (selection + delta + rows) % rows
     }
 
     private func open(_ hosts: [HostModel]) {
-        guard hosts.indices.contains(selection) else { return }
-        state.newTab(on: hosts[selection])
-        // (The new tab takes the keys itself when it comes on screen.)
+        let rows = Self.rows(hosts)
+        guard rows.indices.contains(selection) else { return }
+        switch rows[selection] {
+        case .host(let host):
+            state.newTab(on: host)
+            // (The new tab takes the keys itself when it comes on screen.)
+        case .connectOnce:
+            // The sheet that connects, starting from what was typed.
+            state.present(.connect(ConnectRequest(connectTo: typedHost ?? "")))
+        }
         state.pickingHost = false
     }
 

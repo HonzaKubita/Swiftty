@@ -367,6 +367,8 @@ struct PluginsSettings: View {
 struct HostsSettings: View {
     @Environment(AppModel.self) private var app
     @State private var adding = false
+    @State private var removing: HostModel?
+    @State private var problem: String?
 
     var body: some View {
         Form {
@@ -379,22 +381,44 @@ struct HostsSettings: View {
                             Text(host.subtitle).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        switch host.source {
-                        case .local: EmptyView()
-                        case .sshConfig: Text("ssh config").font(.caption).foregroundStyle(.secondary)
-                        case .added: Button("Remove", role: .destructive) { app.removeHost(host) }.buttonStyle(.borderless)
+                        if !host.isLocal {
+                            Button("Remove", role: .destructive) {
+                                if host.entryIsSwifttys { removing = host } else { app.removeHost(host.name) }
+                            }
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
+                // On the list, but the ssh config doesn't name them any more: they are
+                // offered nowhere else until it does.
+                ForEach(app.missingHosts) { host in
+                    HStack {
+                        Image(systemName: "exclamationmark.triangle").frame(width: 20).foregroundStyle(.orange)
+                        VStack(alignment: .leading) {
+                            Text(host.name)
+                            Text(host.canBeIncludedAgain
+                                 ? "Your ssh config no longer includes ~/.ssh/\(SSHConfig.ownFileName), where this host is"
+                                 : "Not in your ssh config any more")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if host.canBeIncludedAgain {
+                            Button("Include Again") { includeAgain() }.buttonStyle(.borderless)
+                        }
+                        Button("Remove", role: .destructive) { app.removeHost(host.name) }.buttonStyle(.borderless)
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Hosts")
+                    Spacer()
+                    Button("Add Host…") { adding = true }
+                }
             } footer: {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .top) {
-                        Text("Tabs on other machines connect over ssh; the first time, Swiftty asks whether to install its backend there. Hosts in ~/.ssh/config are listed automatically.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Add Host…") { adding = true }
-                    }
-                    if let problem = app.settings.savedHostsProblem {
+                    Text("Tabs on other machines connect over ssh; the first time, Swiftty asks whether to install its backend there. Add Host… offers the hosts in your ssh config, and writes a new one into it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if let problem = problem ?? app.settings.hostListProblem {
                         Label(problem, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption).foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
@@ -406,6 +430,16 @@ struct HostsSettings: View {
         .frame(height: 320)
         .onAppear { app.refreshHosts() }
         .sheet(isPresented: $adding) { AddHostSheet() }
+        .hostRemoval($removing)
+    }
+
+    private func includeAgain() {
+        do {
+            try app.includeOwnHostsAgain()
+            problem = nil
+        } catch {
+            problem = error.message
+        }
     }
 }
 

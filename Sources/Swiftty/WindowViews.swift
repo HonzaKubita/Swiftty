@@ -83,7 +83,9 @@ private struct TerminalWindowContent: View {
             case .startupFile(let file, let offered):
                 StartupFileSheet(file: file, dismissTitle: offered ? "Not Now" : "Cancel")
             case .addHost:
-                AddHostSheet()
+                AddHostSheet(window: state)
+            case .connect(let request):
+                ConnectSheet(window: state, request: request)
             }
         }
     }
@@ -462,7 +464,8 @@ struct HostHeader: View {
     }
 }
 
-/// Open tabs and windows on other hosts, and manage the host list.
+/// Open tabs and windows on other hosts, connect to one that is on no list, and add to the
+/// list. (Hosts are removed in Settings.)
 struct HostsMenu: View {
     let state: WindowState
     @Environment(AppModel.self) private var app
@@ -490,10 +493,8 @@ struct HostsMenu: View {
                 }
             }
             Divider()
+            Button("Connect Once…", systemImage: "network") { state.present(.connect(ConnectRequest())) }
             Button("Add Host…", systemImage: "plus") { state.present(.addHost) }
-            ForEach(app.hosts.filter { $0.source == .added }) { host in
-                Button("Remove \(host.name)", systemImage: "trash", role: .destructive) { app.removeHost(host) }
-            }
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: "server.rack")
@@ -527,6 +528,48 @@ struct HostsMenu: View {
         .menuIndicator(.hidden)
         .help("Open tabs and windows on other machines, over ssh")
     }
+}
+
+/// Asks, before a host whose ssh config entry Swiftty wrote is removed, whether the entry
+/// goes too. (A host whose entry is the person's own is removed without a question: its
+/// entry always stays.)
+struct HostRemoval: ViewModifier {
+    @Binding var host: HostModel?
+    @Environment(AppModel.self) private var app
+    @State private var problem: String?
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog("Remove “\(host?.name ?? "")”?", isPresented: asking, titleVisibility: .visible, presenting: host) { host in
+                Button("Remove and Delete Its ssh Entry", role: .destructive) { removeWithEntry(host) }
+                Button("Remove, Keep Its ssh Entry") { app.removeHost(host.name) }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Swiftty wrote this host's entry into your ssh config (~/.ssh/\(SSHConfig.ownFileName)). Deleting it also deletes the key Swiftty made for the host, if it made one. With the entry kept, ssh still knows the host by its name, and Add Host offers it again.")
+            }
+            .alert("The ssh entry couldn't be deleted", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } }), presenting: problem) { _ in
+                Button("OK") {}
+            } message: { problem in
+                Text(problem)
+            }
+    }
+
+    private func removeWithEntry(_ host: HostModel) {
+        do {
+            try app.removeHostAndEntry(host.name)
+        } catch {
+            problem = error.message
+        }
+    }
+
+    private var asking: Binding<Bool> {
+        Binding(get: { host != nil }, set: { if !$0 { host = nil } })
+    }
+}
+
+extension View {
+    /// Shows the question about a host's ssh config entry while `host` is set.
+    func hostRemoval(_ host: Binding<HostModel?>) -> some View { modifier(HostRemoval(host: host)) }
 }
 
 /// One tab in the sidebar: its title, folder, and a close button on hover.
@@ -583,57 +626,6 @@ struct TabRow: View {
         .contextMenu { TabMenu(state: state, tab: tab, place: .sidebar) }
         .padding(.vertical, 5)
         .tabIconPicker(state: state, tab: tab, place: .sidebar, arrowEdge: .trailing)
-    }
-}
-
-/// Add a machine to open tabs on. ssh does the connecting, with the person's keys and config.
-struct AddHostSheet: View {
-    @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
-    @State private var name = ""
-    @State private var destination = ""
-    @State private var error: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Label("Add Host", systemImage: "server.rack").font(.title2.weight(.semibold))
-            Text("Tabs on another machine run over ssh, with your keys and ssh config. Nothing needs installing there: Swiftty sets up its prompt and command blocks when a tab opens.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Form {
-                TextField("Connect to", text: $destination, prompt: Text("you@devbox"))
-                TextField("Name", text: $name, prompt: Text(destination.isEmpty ? "devbox" : destination))
-            }
-            .formStyle(.grouped)
-            Text("Hosts in **~/.ssh/config** are listed already; they don't need adding.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red).font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Add Host") { add() }
-                    .buttonStyle(.glassProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(destination.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-        }
-        .padding(24)
-        .frame(width: 480)
-    }
-
-    private func add() {
-        do {
-            try app.addHost(name: name.trimmingCharacters(in: .whitespaces),
-                            destination: destination.trimmingCharacters(in: .whitespaces))
-            dismiss()
-        } catch {
-            self.error = (error as? AppModel.HostError)?.message ?? String(describing: error)
-        }
     }
 }
 

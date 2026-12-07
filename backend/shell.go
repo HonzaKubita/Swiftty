@@ -20,6 +20,9 @@ type Shell struct {
 	// Chosen says what a name means when it can mean several things (Option-Tab): "alias",
 	// "builtin", or a program's path.
 	Chosen map[string]string
+	// The tab is on the machine the app runs on, where "ssh host" can become a tab of the
+	// app's on that host.
+	OpensHosts bool
 }
 
 func (s *Shell) home() string {
@@ -105,7 +108,9 @@ var builtins = map[string]bool{"cd": true, "export": true, "unset": true, "alias
 	// The app's own text editor and its viewer (images, video, PDF, Markdown…).
 	"edit": true, "view": true,
 	// The app's file browser.
-	"browse": true}
+	"browse": true,
+	// A tab on another machine (see sshDestination).
+	"ssh": true}
 
 // The built-in commands that only change what the shell knows: the startup file's lines.
 var settings = map[string]bool{"export": true, "unset": true, "alias": true, "unalias": true}
@@ -850,7 +855,7 @@ func (s *Shell) planTokens(src source, t tokens, expanded map[string]bool) *Plan
 		p.Action, p.Message = "shell", "a shell command"
 		return p
 	}
-	if builtins[name] {
+	if builtins[name] && (name != "ssh" || s.opensHost(p.args)) {
 		meanings = append(meanings, meansBuiltin)
 	}
 	meanings = append(meanings, s.candidates(name, env["PATH"])...)
@@ -890,6 +895,47 @@ func (s *Shell) planTokens(src source, t tokens, expanded map[string]bool) *Plan
 	return out
 }
 
+// opensHost says whether "ssh" with these arguments is the app's own command: a tab of
+// the app's on that machine. It is when the tab is on the app's machine and the line only
+// names where to connect. Anything more (ssh's options, a command to run there) is for
+// the ssh program.
+func (s *Shell) opensHost(args []string) bool {
+	_, plain := sshDestination(args)
+	return s.OpensHosts && plain
+}
+
+// sshDestination reads the arguments of an "ssh" that only says where to connect: one
+// destination, with or without "-p PORT". It answers the destination as the app's hosts
+// take it: "host", "user@host" or "user@host:port" (or an ssh:// address as it was typed).
+func sshDestination(args []string) (string, bool) {
+	destination, port := "", ""
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-p" && port == "" && i+1 < len(args):
+			i++
+			port = args[i]
+		case a == "" || strings.HasPrefix(a, "-") || destination != "":
+			return "", false
+		default:
+			destination = a
+		}
+	}
+	if destination == "" {
+		return "", false
+	}
+	if port == "" {
+		return destination, true
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strings.HasPrefix(destination, "ssh://") {
+		return "", false
+	}
+	// An IPv6 address carries a port in brackets.
+	if at := strings.LastIndex(destination, "@"); strings.Contains(destination[at+1:], ":") {
+		return destination[:at+1] + "[" + destination[at+1:] + "]:" + port, true
+	}
+	return destination + ":" + port, true
+}
+
 // What a name can mean besides a program (whose meaning is its path).
 const (
 	meansAlias   = "alias"
@@ -902,6 +948,31 @@ func (s *Shell) cycle(text string) *Plan {
 	if len(p.Choices) > 1 && p.cycles != "" {
 		s.Chosen[p.cycles] = p.Choices[(p.Choice+1)%len(p.Choices)]
 		p = s.plan(text)
+	}
+	return p
+}
+
+// asProgram plans the line with its command meaning the program of that name, for this
+// once, where the name means the app's own command first ("ssh host"). What the name
+// means for the tab stays as it was.
+func (s *Shell) asProgram(text string) *Plan {
+	p := s.plan(text)
+	if p.Action != "builtin" || p.cycles == "" {
+		return p
+	}
+	for _, meaning := range p.Choices {
+		if meaning == meansAlias || meaning == meansBuiltin {
+			continue
+		}
+		before, chosen := s.Chosen[p.cycles]
+		s.Chosen[p.cycles] = meaning
+		p = s.plan(text)
+		if chosen {
+			s.Chosen[p.cycles] = before
+		} else {
+			delete(s.Chosen, p.cycles)
+		}
+		break
 	}
 	return p
 }

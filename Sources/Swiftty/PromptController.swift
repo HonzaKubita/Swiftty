@@ -15,7 +15,7 @@ final class PromptController: NSObject {
         /// How a line would run. `cycle`: first move on to the next thing its name means (⌥Tab).
         var plan: @MainActor (_ text: String, _ cycle: Bool) async -> ShellPlan
         /// Run a line. `done` hears false when it stays in the prompt (it can't run as it is).
-        var submit: @MainActor (_ text: String, _ inShell: Bool, _ done: @escaping @MainActor (Bool) -> Void) -> Void
+        var submit: @MainActor (_ text: String, _ way: LineRun, _ done: @escaping @MainActor (Bool) -> Void) -> Void
         /// The shell's state and its machine's files, for completion.
         var shell: @MainActor () -> ShellSnapshot
         var files: @MainActor () -> HostFiles
@@ -172,11 +172,15 @@ final class PromptController: NSObject {
 
     /// Return, or ⌘Return and Shell › Run in zsh (`inShell`): run what is on the line.
     func submit(inShell: Bool) {
+        submit(inShell ? .inShell : .planned)
+    }
+
+    private func submit(_ way: LineRun) {
         let text = storage.string
         dismiss()
         guard !submitting else { return }
         submitting = true
-        tab.submit(text, inShell) { [weak self] accepted in
+        tab.submit(text, way) { [weak self] accepted in
             guard let self else { return }
             self.submitting = false
             // A line that can't run (no such program, an open quote) stays, for fixing or ⌘Return.
@@ -194,12 +198,20 @@ final class PromptController: NSObject {
     /// `moveUp:`…), so the person's own key bindings count, and an input method that is
     /// composing gets its keys first. True when the prompt did something with it; false
     /// leaves it to the text view.
-    /// - Parameter shift: ⇧ is held (⇧Return is a line break; it has no command of its own).
+    /// - Parameter shift: ⇧ is held (⇧Return has no command of its own: it is a line break,
+    ///   or, on `ssh host`, runs the ssh program in this tab).
     func perform(_ command: Selector, in view: NSTextView, shift: Bool = false) -> Bool {
         switch command {
         case #selector(NSResponder.insertNewline(_:)):
-            // ⇧Return: a second line, which is what a text view does with it by itself.
-            if shift { return false }
+            if shift {
+                // ⇧Return on `ssh host`: the ssh program, here, and not a tab on that host.
+                if plan.offersProgram {
+                    submit(.asProgram)
+                    return true
+                }
+                // Otherwise a second line, which is what a text view does with it by itself.
+                return false
+            }
             // Return uses the picked completion; with nothing picked it runs the command.
             if !completionKey(.accept) { submit(inShell: false) }
             return true

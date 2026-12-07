@@ -17,6 +17,10 @@ struct ShellPlan: Decodable, Sendable, Equatable {
     var spans: [Span] = []
     /// Every program with this name on the PATH, and which one will run (⌥Tab moves on).
     var choices: [String]?
+
+    /// The line is `ssh host`, which Swiftty connects to in a tab of its own: ⇧Return runs
+    /// the ssh program in this tab instead.
+    var offersProgram: Bool { action == "builtin" && name == "ssh" }
     var choice = 0
 
     /// A stretch of the typed text (UTF-16), for coloring it in the prompt.
@@ -67,6 +71,22 @@ struct BackendRequest: Encodable, Sendable {
     /// `dial`: the port to connect to, from the backend's machine.
     var host: String?
     var port: Int?
+    /// `init`: the tab is on the machine the app runs on (where `ssh host` can become a tab on that host).
+    var local: Bool?
+    /// `run`: the line's command is the program of that name, though the name means
+    /// something of Swiftty's own first.
+    var program: Bool?
+}
+
+/// How a line on the command line is to run.
+enum LineRun: Sendable {
+    /// As its plan says (Return).
+    case planned
+    /// In the person's shell (⌘Return).
+    case inShell
+    /// As the program its command names, where the name is Swiftty's own command first
+    /// (⇧Return on `ssh host`).
+    case asProgram
 }
 
 struct BackendMessage: Decodable, Sendable {

@@ -10,7 +10,16 @@ enum WindowID {
     static let welcome = "welcome"
 }
 
+/// Where the program starts. ssh runs Swiftty to answer its questions (see `SSHAskpass`):
+/// then one answer is printed and that is all. Otherwise the app starts.
 @main
+enum Launch {
+    static func main() {
+        SSHAskpass.answerIfAsked()
+        SwifttyApp.main()
+    }
+}
+
 struct SwifttyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
