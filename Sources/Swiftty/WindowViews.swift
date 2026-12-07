@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One Swiftty window, for as long as it is open: its state is made when the window
 /// appears, and the shells in it end when the window closes.
@@ -32,34 +33,42 @@ private struct TerminalWindowContent: View {
     @Bindable var state: WindowState
     @Environment(AppModel.self) private var app
     @Environment(\.appearsActive) private var appearsActive
-    @State private var detailWidth: CGFloat = 800
     @State private var sidebar = NavigationSplitViewVisibility.all
 
-    /// The width the tab strip may take in the toolbar. With the sidebar collapsed, the
-    /// window's buttons and the sidebar button sit in the same toolbar and need their room:
-    /// a strip wider than what is left gets moved into the toolbar's overflow menu whole.
-    private var tabStripWidth: CGFloat {
-        max(300, detailWidth - 48 - (sidebar == .detailOnly ? 140 : 0))
-    }
+    private var sidebarIsClosed: Bool { sidebar == .detailOnly }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebar) {
             TabsSidebar(state: state)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
-        } detail: {
-            detail
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
-                .toolbar {
-                    if !state.tabs.isEmpty {
-                        ToolbarItem(placement: .principal) {
-                            TabStrip(state: state, width: tabStripWidth)
-                        }
-                        .sharedBackgroundVisibility(.hidden)
+                // The window's buttons and the sidebar's are over the sidebar's top: the list
+                // starts below them, and the room beside them moves the window.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    TitleBarContent {
+                        WindowBar.DragArea().frame(height: WindowBar.height)
                     }
                 }
+                // Up to the window's top edge: the row is where a title bar would be.
+                .ignoresSafeArea(.container, edges: .top)
+        } detail: {
+            // (In a container of its own: the bar belongs to the window, not to the tab
+            // that is shown, which is another view for every tab.)
+            ZStack { detail }
+                // The tabs along the top, in a bar of the window's own: the system's toolbar
+                // sizes its items itself and keeps right clicks to itself. With the sidebar
+                // closed the bar is there even without the tabs, for the sidebar's button.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if app.settings.showTabBar || sidebarIsClosed {
+                        WindowBar(state: state, sidebar: $sidebar, showsTabs: app.settings.showTabBar)
+                    }
+                }
+                .ignoresSafeArea(.container, edges: .top)
         }
         .navigationTitle(state.selectedTab?.title ?? "Swiftty")
         .toolbar(removing: .title)
+        // (The system's toolbar is still there, for the one thing it holds: the split view's
+        // own sidebar button. With it the title bar is as tall as the window's bar, and the
+        // window's buttons are level with the tabs.)
         .hostPicker(state)
         .closeConfirmation(state)
         // The window that has the keyboard is the one the menu's commands act on: said when
@@ -81,7 +90,7 @@ private struct TerminalWindowContent: View {
 
     @ViewBuilder private var detail: some View {
         if let tab = state.selectedTab {
-            PaneView(pane: tab.pane, window: state)
+            TabPanes(tab: tab, window: state)
                 .id(tab.id)
                 .transition(.opacity)
         } else {
@@ -102,6 +111,13 @@ private struct CloseConfirmation: ViewModifier {
         } message: { _ in
             Text("A command is still running in it. Closing the tab ends it.")
         }
+        .confirmationDialog("Close this pane?", isPresented: $state.isAskingToClosePane,
+                            titleVisibility: .visible, presenting: state.closingPane) { pane in
+            Button("Close Pane", role: .destructive) { state.close(pane) }
+            Button("Cancel", role: .cancel) { state.closingPane = nil }
+        } message: { _ in
+            Text("A command is still running in it. Closing the pane ends it.")
+        }
     }
 }
 
@@ -116,29 +132,24 @@ extension View {
 /// Liquid Glass on the selected one.
 struct TabStrip: View {
     let state: WindowState
-    /// The width the strip may use (tabs share it equally, like Safari's).
-    let width: CGFloat
+    /// How tall the strip is. The tabs are as tall as tabs are; the room above and below
+    /// them is the strip's too, for a tab dragged over it.
+    var height: CGFloat = 30
     @Namespace private var glass
 
+    /// Space between tabs.
+    static let spacing: CGFloat = 6
+    /// With more tabs than this, each is as wide as if there were this many, and the strip scrolls.
+    private static let mostTabsInSight = 8
+
     var body: some View {
-        let count = max(state.tabs.count, 1)
-        let spacing: CGFloat = 6
-        let plus: CGFloat = 28 + spacing
-        let tabWidth = max(110, (width - plus - CGFloat(count - 1) * spacing) / CGFloat(count))
-        let stripWidth = min(width - plus, CGFloat(count) * tabWidth + CGFloat(count - 1) * spacing)
-        HStack(spacing: spacing) {
-            ScrollView(.horizontal) {
-                GlassEffectContainer(spacing: spacing) {
-                    HStack(spacing: spacing) {
-                        ForEach(state.tabs) { tab in
-                            TabChip(state: state, tab: tab, selected: tab == state.selectedTab, namespace: glass)
-                                .frame(width: tabWidth)
-                        }
-                    }
-                }
-            }
-            .scrollIndicators(.never)
-            .frame(width: stripWidth)
+        HStack(spacing: Self.spacing / 2) {
+            // The tabs share the strip's room equally (like Safari's).
+            // With more tabs than fit at their narrowest, the strip scrolls.
+            ScrollView(.horizontal) { tabs }
+                .scrollIndicators(.never)
+                // (Room at both ends for the line that shows where a dragged tab would go.)
+                .contentMargins(.horizontal, Self.spacing / 2, for: .scrollContent)
 
             Button {
                 state.newTab()
@@ -149,9 +160,20 @@ struct TabStrip: View {
             .glassEffect(.regular.interactive(), in: .circle)
             .help("New Tab (⌘T)")
         }
-        .frame(width: width, height: 30, alignment: .leading)
-        .animation(.spring(duration: 0.3, bounce: 0.15), value: state.selectedTab)
-        .animation(.spring(duration: 0.3, bounce: 0.15), value: state.tabs)
+        .frame(height: height)
+    }
+
+    private var tabs: some View {
+        // Each tab is in a slot: an equal share of the strip's width and all of its height.
+        // The slots lie edge to edge, so a tab dragged anywhere over the strip is over one.
+        HStack(spacing: 0) {
+            ForEach(state.tabs) { tab in
+                TabChip(state: state, tab: tab, selected: tab == state.selectedTab, namespace: glass)
+                    .modifier(TabSlot(tab: tab, state: state, place: .strip, namespace: glass,
+                                      slotsInSight: min(max(state.tabs.count, 1), Self.mostTabsInSight)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
+        }
     }
 }
 
@@ -161,18 +183,21 @@ struct TabChip: View {
     let selected: Bool
     let namespace: Namespace.ID
     @State private var hovering = false
-    @State private var renaming = false
+
+    private var renaming: Bool { state.renaming == .init(tab: tab, place: .strip) }
 
     var body: some View {
         ZStack {
             HStack(spacing: 5) {
                 if tab.isBusy { ProgressView().controlSize(.mini) }
-                if !tab.host.isLocal {
+                if let icon = tab.icon {
+                    Image(systemName: icon).symbolVariant(.fill).font(.system(size: 11)).foregroundStyle(selected ? .primary : .secondary)
+                } else if !tab.host.isLocal {
                     Image(systemName: "server.rack").font(.system(size: 9)).foregroundStyle(.secondary).help(tab.host.name)
                 }
                 if renaming {
                     RenameField(state: state, initial: tab.customName ?? "", placeholder: tab.title) { name in
-                        renaming = false
+                        state.renaming = nil
                         if let name { tab.customName = name }
                     }
                 } else {
@@ -203,20 +228,29 @@ struct TabChip: View {
         }
         .frame(height: 28)
         .frame(maxWidth: .infinity)
+        // The selected tab is on glass, the others on a soft fill. Selecting another tab
+        // fades the glass out of one and into the other, each in its place. (The glass is a
+        // shape behind the tab, not an effect on the tab itself.)
         .background {
-            if !selected {
+            ZStack {
                 Capsule().fill(.primary.opacity(hovering ? 0.10 : 0.06))
+                    .opacity(selected ? 0 : 1)
+                if selected {
+                    Capsule().fill(.clear)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .transition(.opacity)
+                }
             }
         }
         .contentShape(.capsule)
-        .glassEffect(selected ? .regular.interactive() : .identity, in: .capsule)
-        .glassEffectID(tab.id, in: namespace)
         // A click selects at once. The double-click that renames is recognized alongside it:
         // asking for it first would hold every single click back until it's sure no second one comes.
         .onTapGesture { state.select(tab) }
-        .simultaneousGesture(TapGesture(count: 2).onEnded { renaming = true })
+        .simultaneousGesture(TapGesture(count: 2).onEnded { state.renaming = .init(tab: tab, place: .strip) })
         .onHover { h in withAnimation(.snappy(duration: 0.12)) { hovering = h } }
-        .contextMenu { TabMenu(state: state, tab: tab, renaming: $renaming) }
+        .contextMenu { TabMenu(state: state, tab: tab, place: .strip) }
+        .draggable(TabReference(id: tab.id)) { TabDragPicture(tab: tab) }
+        .tabIconPicker(state: state, tab: tab, place: .strip, arrowEdge: .bottom)
     }
 }
 
@@ -224,12 +258,17 @@ struct TabChip: View {
 struct TabMenu: View {
     let state: WindowState
     let tab: TabModel
-    @Binding var renaming: Bool
+    /// Where the menu was opened: the name field comes up there.
+    let place: WindowState.Renaming.Place
 
     var body: some View {
-        Button("Rename Tab…") { renaming = true }
+        Button("Rename Tab…") { state.renaming = .init(tab: tab, place: place) }
         if tab.customName?.isEmpty == false {
             Button("Use Automatic Name") { tab.customName = nil }
+        }
+        Button("Choose Icon…") { state.pickingIcon = .init(tab: tab, place: place) }
+        if tab.icon != nil {
+            Button("Remove Icon") { tab.icon = nil }
         }
         Divider()
         Button("Close Tab", role: .destructive) { state.requestClose(tab) }
@@ -247,9 +286,12 @@ struct RenameField: View {
     var alignment: NSTextAlignment = .center
     /// The new name, or nil when it was cancelled. Told once.
     let done: (String?) -> Void
+    /// What is in the field now: the field is as wide as it.
+    @State private var typed: String?
 
     var body: some View {
-        NameField(initial: initial, placeholder: placeholder, alignment: alignment) { name in
+        NameField(initial: initial, placeholder: placeholder, alignment: alignment, shown: typed ?? initial,
+                  changed: { typed = $0 }) { name in
             state.editingTabName = false
             done(name)
         }
@@ -265,7 +307,12 @@ private struct NameField: NSViewRepresentable {
     let initial: String
     let placeholder: String
     let alignment: NSTextAlignment
+    /// What the field holds now, as its owner last heard: the field is sized for it.
+    let shown: String
+    let changed: (String) -> Void
     let finish: (String?) -> Void
+
+    static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
 
     final class Field: NSTextField {
         override func viewDidMoveToWindow() {
@@ -277,10 +324,16 @@ private struct NameField: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
         var finish: (String?) -> Void
+        var changed: (String) -> Void = { _ in }
         /// Return also ends the editing, and so does the field going away: told once.
         private var finished = false
 
         init(finish: @escaping (String?) -> Void) { self.finish = finish }
+
+        /// What is typed changes how wide the field is: its owner hears of it.
+        func controlTextDidChange(_ notification: Notification) {
+            if let field = notification.object as? NSTextField { changed(field.stringValue) }
+        }
 
         private func end(_ name: String?) {
             guard !finished else { return }
@@ -312,19 +365,24 @@ private struct NameField: NSViewRepresentable {
         view.isBordered = false
         view.drawsBackground = false
         view.focusRingType = .none
-        view.font = .systemFont(ofSize: 12, weight: .semibold)
+        view.font = Self.font
         view.lineBreakMode = .byTruncatingTail
         view.cell?.isScrollable = true
         view.delegate = context.coordinator
+        context.coordinator.changed = changed
         return view
     }
 
     func updateNSView(_ view: Field, context: Context) {
         context.coordinator.finish = finish
+        context.coordinator.changed = changed
     }
 
+    /// As wide as what is typed (and no wider than there is room): what is beside the
+    /// field, a tab's icon, stays beside it.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: Field, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite else { return nil }
+        let text = ((shown.isEmpty ? placeholder : shown) as NSString).size(withAttributes: [.font: Self.font]).width.rounded(.up) + 10
+        let width = min(max(text, 36), proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? .infinity)
         return CGSize(width: width, height: view.intrinsicContentSize.height)
     }
 }
@@ -332,13 +390,21 @@ private struct NameField: NSViewRepresentable {
 /// The window's tabs, grouped by the host they run on.
 struct TabsSidebar: View {
     @Bindable var state: WindowState
+    @Namespace private var rows
 
     var body: some View {
         List(selection: $state.sidebarSelection) {
             ForEach(state.sections, id: \.host.id) { section in
                 Section {
                     ForEach(section.tabs) { tab in
-                        TabRow(state: state, tab: tab).tag(tab)
+                        TabRow(state: state, tab: tab)
+                            // The row's slot is the whole row, edge to edge with the next: a
+                            // tab dragged anywhere over the rows is over one of them.
+                            .modifier(TabSlot(tab: tab, state: state, place: .sidebar, namespace: rows, slotsInSight: nil))
+                            // (Said of the row itself, where the list looks for it.)
+                            .draggable(TabReference(id: tab.id)) { TabDragPicture(tab: tab) }
+                            .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+                            .tag(tab)
                     }
                 } header: {
                     HostHeader(state: state, host: section.host)
@@ -346,6 +412,17 @@ struct TabsSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        // A tab dropped on the sidebar's empty room joins this window's tabs.
+        .dropDestination(for: TabReference.self) { dropped, _ in
+            guard let first = dropped.first else { return false }
+            state.drop(first.id, beside: nil)
+            return true
+        }
+        // A right click on the sidebar itself (a tab has its own menu).
+        .contextMenu {
+            Button("New Tab") { state.newTab() }
+            Button("New Tab on…") { state.pickingHost = true }
+        }
         .safeAreaInset(edge: .bottom) {
             HostsMenu(state: state)
                 .padding(.horizontal, 10)
@@ -457,7 +534,8 @@ struct TabRow: View {
     let state: WindowState
     let tab: TabModel
     @State private var hovering = false
-    @State private var renaming = false
+
+    private var renaming: Bool { state.renaming == .init(tab: tab, place: .sidebar) }
 
     var body: some View {
         let title = tab.title
@@ -467,14 +545,18 @@ struct TabRow: View {
                 if tab.isBusy {
                     ProgressView().controlSize(.mini)
                 } else {
-                    Image(systemName: "terminal").foregroundStyle(.secondary)
+                    if let icon = tab.icon {
+                        Image(systemName: icon).symbolVariant(.fill).foregroundStyle(.secondary)
+                    } else {
+                        Image(systemName: "terminal").foregroundStyle(.secondary)
+                    }
                 }
             }
             .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 if renaming {
                     RenameField(state: state, initial: tab.customName ?? "", placeholder: title, alignment: .left) { name in
-                        renaming = false
+                        state.renaming = nil
                         if let name { tab.customName = name }
                     }
                 } else {
@@ -498,7 +580,9 @@ struct TabRow: View {
             }
         }
         .onHover { h in withAnimation(.snappy(duration: 0.12)) { hovering = h } }
-        .contextMenu { TabMenu(state: state, tab: tab, renaming: $renaming) }
+        .contextMenu { TabMenu(state: state, tab: tab, place: .sidebar) }
+        .padding(.vertical, 5)
+        .tabIconPicker(state: state, tab: tab, place: .sidebar, arrowEdge: .trailing)
     }
 }
 
@@ -550,5 +634,246 @@ struct AddHostSheet: View {
         } catch {
             self.error = (error as? AppModel.HostError)?.message ?? String(describing: error)
         }
+    }
+}
+
+/// The bar along the top of a window's detail: the tabs, and the sidebar's button while the
+/// sidebar is closed. It is the window's own (not the system's toolbar), so its tabs are
+/// ordinary views: they take the room there is, and a right click on one is its own.
+struct WindowBar: View {
+    let state: WindowState
+    @Binding var sidebar: NavigationSplitViewVisibility
+    let showsTabs: Bool
+    /// How far the bar's left end is from the window's.
+    @State private var leading: CGFloat = WindowBar.windowButtons
+
+    /// The bar's height: the tabs with room above and below them. (The room above is what
+    /// puts the tabs level with the window's buttons, which the system places.)
+    static let height: CGFloat = 52
+    /// The room the window's close, minimize and zoom buttons and the sidebar's button take
+    /// at the bar's left end while the sidebar isn't there to be under them.
+    static let windowButtons: CGFloat = 142
+
+    var body: some View {
+        TitleBarContent {
+            HStack(spacing: 8) {
+                // The window's buttons are over the bar's left end while the sidebar isn't
+                // under them: the tabs keep clear of them, by as much as the bar reaches
+                // under them (which follows the sidebar on its way in or out).
+                Color.clear.frame(width: max(0, Self.windowButtons - leading - 12 - 8))
+                if showsTabs {
+                    TabStrip(state: state, height: Self.height)
+                } else {
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: Self.height)
+            .background { DragArea() }
+        }
+        .background(.bar)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minX } action: { leading = $0 }
+        // A tab dropped on the bar's empty room joins this window's tabs.
+        .dropDestination(for: TabReference.self) { dropped, _ in
+            guard let first = dropped.first else { return false }
+            state.drop(first.id, beside: nil)
+            return true
+        }
+    }
+
+    /// The bar's empty room moves the window, as a title bar does.
+    struct DragArea: View {
+        var body: some View {
+            Color.clear
+                .contentShape(.rect)
+                .gesture(WindowDragGesture())
+                // (What a double click on a title bar does.)
+                .onTapGesture(count: 2) { NSApp.sendAction(#selector(NSWindow.performZoom(_:)), to: nil, from: nil) }
+                .allowsWindowActivationEvents(true)
+        }
+    }
+}
+
+
+/// A tab as it is dragged: which one it is. The tab itself stays in the app, and whatever it
+/// is dropped on looks it up.
+struct TabReference: Codable, Transferable {
+    var id: UUID
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .swifttyTab)
+    }
+}
+
+extension UTType {
+    /// A Swiftty tab being dragged (declared in the app's Info.plist).
+    static let swifttyTab = UTType(exportedAs: "io.github.honzakubita.swiftty.tab")
+}
+
+/// What follows the pointer while a tab is dragged, from the strip or from the sidebar.
+/// (Plain, not glass: glass isn't drawn in a drag's picture.)
+struct TabDragPicture: View {
+    let tab: TabModel
+
+    var body: some View {
+        Label(tab.title, systemImage: tab.icon ?? "terminal")
+            .font(.system(size: 12, weight: .semibold))
+            .padding(.horizontal, 14).padding(.vertical, 7)
+            .background(.regularMaterial, in: .capsule)
+            .overlay { Capsule().strokeBorder(.separator) }
+    }
+}
+
+/// A tab's slot among the tabs: the room that is its, edge to edge with the next tab's. In
+/// the strip that is the tab with half the space between tabs on either side and the
+/// strip's whole height; in the sidebar, the tab's whole row. A tab dragged over the slot is
+/// shown where it would go: a line before this tab or after it, by which half of the slot
+/// the pointer is over.
+struct TabSlot: ViewModifier {
+    let tab: TabModel
+    let state: WindowState
+    let place: WindowState.Renaming.Place
+    /// The tabs' own, shared by all of them: the line is one thing that goes from place to place.
+    let namespace: Namespace.ID
+    /// In the strip: how many slots share its width. Nil in the sidebar, where a slot is a row.
+    let slotsInSight: Int?
+    /// How long the slot is along the way the tabs run: a drag over its first half is "before".
+    @State private var length: CGFloat = 0
+    @Environment(\.defaultMinListRowHeight) private var rowHeight
+
+    /// The tabs are one above the other here.
+    private var isUpright: Bool { slotsInSight == nil }
+
+    /// The line is to be drawn before this tab, or after it.
+    private func isInsertion(after: Bool) -> Bool {
+        state.insertion == WindowState.Insertion(tab: tab, after: after, place: place)
+    }
+
+    /// The line that shows where the dragged tab would go: one line for all the tabs,
+    /// which moves from place to place. It is on the edge two slots share.
+    private func line(after: Bool) -> some View {
+        Capsule()
+            .fill(.tint)
+            .frame(width: isUpright ? nil : 3, height: isUpright ? 3 : 22)
+            .padding(.horizontal, isUpright ? 4 : 0)
+            .offset(x: isUpright ? 0 : (after ? 1.5 : -1.5), y: isUpright ? (after ? 1.5 : -1.5) : 0)
+            .matchedGeometryEffect(id: "insertion line", in: namespace)
+            .transition(.opacity)
+            .allowsHitTesting(false)
+    }
+
+    @ViewBuilder private func slot(_ content: Content) -> some View {
+        if let slotsInSight {
+            content
+                .padding(.horizontal, TabStrip.spacing / 2)
+                .frame(maxHeight: .infinity)
+                // An equal share of the strip's width, which the strip itself gives.
+                .containerRelativeFrame(.horizontal, count: slotsInSight, span: 1, spacing: 0)
+        } else {
+            // As tall as the list makes a row at the least: the slot is the row, from edge to edge.
+            content.frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+        }
+    }
+
+    func body(content: Content) -> some View {
+        slot(content)
+            .onGeometryChange(for: CGFloat.self) { isUpright ? $0.size.height : $0.size.width } action: { length = $0 }
+            .overlay(alignment: isUpright ? .top : .leading) {
+                if isInsertion(after: false) { line(after: false) }
+            }
+            .overlay(alignment: isUpright ? .bottom : .trailing) {
+                if isInsertion(after: true) { line(after: true) }
+            }
+            .onDrop(of: [.swifttyTab], delegate: Target(tab: tab, state: state, place: place, isUpright: isUpright, length: length))
+    }
+
+    /// A tab dragged over this one, and dropped beside it.
+    private struct Target: DropDelegate {
+        let tab: TabModel
+        let state: WindowState
+        let place: WindowState.Renaming.Place
+        let isUpright: Bool
+        let length: CGFloat
+
+        private func isAfter(_ info: DropInfo) -> Bool {
+            (isUpright ? info.location.y : info.location.x) > length / 2
+        }
+
+        private func point(_ info: DropInfo) {
+            let insertion = state.insertion(beside: tab, after: isAfter(info), place: place)
+            if state.insertion != insertion { state.insertion = insertion }
+        }
+
+        func validateDrop(info: DropInfo) -> Bool { info.hasItemsConforming(to: [.swifttyTab]) }
+
+        func dropEntered(info: DropInfo) { point(info) }
+
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            point(info)
+            return DropProposal(operation: .move)
+        }
+
+        func dropExited(info: DropInfo) {
+            // (Unless the pointer is over the next tab by now, which has said so.)
+            let own = [state.insertion(beside: tab, after: false, place: place), state.insertion(beside: tab, after: true, place: place)]
+            if let shown = state.insertion, own.contains(shown) { state.insertion = nil }
+        }
+
+        func performDrop(info: DropInfo) -> Bool {
+            let after = isAfter(info)
+            guard let provider = info.itemProviders(for: [.swifttyTab]).first else {
+                state.insertion = nil
+                return false
+            }
+            _ = provider.loadTransferable(type: TabReference.self) { result in
+                Task { @MainActor in
+                    if case .success(let dropped) = result {
+                        state.drop(dropped.id, beside: tab, after: after)
+                    } else {
+                        state.insertion = nil
+                    }
+                }
+            }
+            return true
+        }
+    }
+}
+
+/// What the window shows where its title bar is, as a view of its own that says a press in
+/// it doesn't move the window. In the title bar's room a window is moved by any press on a
+/// view that allows it, and SwiftUI's views all do: a tab couldn't be dragged, and a press
+/// on a button dragged the window. Here only the bar's empty room moves the window, by the
+/// gesture made for that (`WindowBar.DragArea`).
+struct TitleBarContent<Content: View>: NSViewRepresentable {
+    @ViewBuilder let content: Content
+
+    final class Host: NSHostingView<Content> {
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        // The window isn't moved by its title bar: there, the system moves a window before
+        // the app hears of the press, and a tab could never be dragged. The bar's empty
+        // room moves the window itself (`WindowBar.DragArea`).
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.isMovable = false
+        }
+    }
+
+    func makeNSView(context: Context) -> Host {
+        let host = Host(rootView: content)
+        // Its size is the one it is given here: it doesn't size the window.
+        host.sizingOptions = []
+        // It is laid out where it is put, title bar or not: what is around it has seen to that.
+        host.safeAreaRegions = []
+        return host
+    }
+
+    func updateNSView(_ host: Host, context: Context) {
+        host.rootView = content
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView host: Host, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite else { return nil }
+        return CGSize(width: width, height: WindowBar.height)
     }
 }

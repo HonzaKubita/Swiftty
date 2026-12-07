@@ -10,6 +10,8 @@ import TerminalKit
 /// layout pass.
 struct OutputText: NSViewRepresentable {
     let text: StyledText
+    /// What a right click on the text offers after the text's own (Copy, Look Up).
+    var menu: (@MainActor () -> [MenuEntry])?
     @Environment(\.colorScheme) private var colorScheme
 
     func makeNSView(context: Context) -> OutputTextView {
@@ -31,6 +33,7 @@ struct OutputText: NSViewRepresentable {
     }
 
     func updateNSView(_ v: OutputTextView, context: Context) {
+        v.menuEntries = menu
         let dark = colorScheme == .dark
         if v.shown != text || v.shownDark != dark {
             v.shown = text
@@ -48,6 +51,14 @@ struct OutputText: NSViewRepresentable {
 final class OutputTextView: NSTextView {
     var shown: StyledText?
     var shownDark = false
+    var menuEntries: (@MainActor () -> [MenuEntry])?
+
+    /// The text's own menu (Copy and the rest, for what is selected), then the block's and the pane's.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        if let entries = menuEntries?() { menu.add(entries) }
+        return menu
+    }
 
     // Let the enclosing scroll view scroll; don't grab focus rings.
     override var focusRingType: NSFocusRingType { get { .none } set {} }

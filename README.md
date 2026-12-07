@@ -31,8 +31,9 @@ and files in a native list.
 
 ### Files, without leaving the tab
 
-Click the folder pill (or type `browse`) to walk through folders like in Finder; the tab goes along.
-A file opens in the built-in viewer: CSV as a table, Markdown as a page, images, PDFs and film as themselves.
+Click the folder pill (or type `browse`) to walk through folders like in Finder; <kbd>⌥</kbd> <kbd>Return</kbd> takes the shell to the folder you are looking at.
+A file opens in the built-in viewer, in the pane's place: CSV as a table, Markdown as a page, images, PDFs and film as themselves.
+<kbd>⇧</kbd> <kbd>Return</kbd> opens it in a split instead, so it stays beside the terminal you are working in.
 
 <p align="center">
   <img src="website/media/files.gif" alt="Browsing folders from the folder pill, opening a CSV file as a table and a Markdown file as a page" width="840">
@@ -135,10 +136,16 @@ Swiftty keeps itself up to date: it checks for new versions automatically and in
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> | Show all of the last command's output |
 | <kbd>⌘</kbd> <kbd>T</kbd> | New tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | New tab on… (pick the machine) |
-| <kbd>⌘</kbd> <kbd>W</kbd> | Close tab |
+| <kbd>⌘</kbd> <kbd>W</kbd> | Close what is in front: an open file, then the pane, then the tab |
 | <kbd>⌘</kbd> <kbd>N</kbd> | New window |
 | <kbd>⌘</kbd> <kbd>1</kbd> … <kbd>9</kbd> | Go to tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>[</kbd> / <kbd>]</kbd> | Previous / next tab |
+| <kbd>⌘</kbd> <kbd>D</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>D</kbd> | Split the pane: another shell to the right / below |
+| <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>D</kbd> / <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>D</kbd> | Split to the left / above |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>R</kbd> | Rename the tab (its right-click menu also gives it an icon) |
+| <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Go to the pane on that side |
+| <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Move the divider that way (or drag it; a double click centres it) |
+| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> | Find in the last output (any block: its ••• menu, or a right click) |
 | <kbd>⌘</kbd> <kbd>K</kbd> | Clear the blocks |
 | <kbd>⌃</kbd> <kbd>C</kbd> | Stop the running command (or clear the prompt) |
 | <kbd>⌃</kbd> <kbd>\`</kbd> | Quick Terminal (change it in Settings) |
@@ -158,9 +165,9 @@ Swiftty's own command language is small on purpose:
 | `*.log`, `file?.txt` | File names are matched. |
 | `NAME=value command` | The variable is set for that one command. `NAME=value` alone sets it for the tab. |
 | `cd`, `export`, `unset`, `alias`, `unalias`, `clear`, `exit` | Swiftty does these itself. A folder's path by itself goes there. |
-| `edit notes.txt` | Opens the file in Swiftty's own editor, over the tab: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>F</kbd> finds, <kbd>Esc</kbd> closes. A file that isn't there yet is made when you save. |
-| `browse` | Opens the file browser on the tab's folder (a click on the folder pill does the same): click a folder to go there, and the tab goes along; click a file to see it in the viewer. The way to the folder is along the bottom, each step a click away. |
-| `view photo.jpg` | Shows a file in Swiftty's own viewer: images, film and sound, PDFs and office documents; Markdown as a formatted page; CSV as a table you can sort; other text as text. A text file can be switched to the editor and back. |
+| `edit notes.txt` | Opens the file in Swiftty's own editor, in the pane's place until you close it: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>F</kbd> finds, <kbd>Esc</kbd> closes. A file that isn't there yet is made when you save. |
+| `browse` | Opens the file browser on the tab's folder (a click on the folder pill does the same): click a folder to look into it, and a file to see it in the viewer (<kbd>⇧</kbd> <kbd>Return</kbd>, or a right click: in a split of its own). The shell stays where it is until **Go Here** (<kbd>⌥</kbd> <kbd>Return</kbd>) takes it to the folder you are looking at. The way to the folder is along the bottom, each step a click away. |
+| `view photo.jpg` | Shows a file in Swiftty's own viewer, in the pane's place until you close it (split the tab first, and it stays up beside your terminal): images, film and sound, PDFs and office documents; Markdown as a formatted page; CSV as a table you can sort; other text as text. A text file can be switched to the editor and back. |
 | `ll`, `gst` | Your aliases (from `~/.swifttyrc`, or made with `alias`) are expanded. |
 | <kbd>⌥</kbd> <kbd>Tab</kbd> | When a name means several things (an alias, Swiftty's own command, programs of that name in different folders), the prompt says which one will run, and <kbd>⌥</kbd> <kbd>Tab</kbd> moves to the next. The choice stays for the tab. |
 | `ls \| wc -l`, `make && make test`, `cmd > file`, `$(…)`, `for …`, `source …` | The whole line runs in zsh, marked with a **zsh** badge. |

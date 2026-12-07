@@ -17,32 +17,38 @@ import Testing
             "/home/me/Projects": [],
         ]
         var locked: Set<String> = []
-        /// Folders that take a while to go to.
+        /// Folders that take a while to read.
         var slow: Set<String> = []
         var went: [String] = []
         /// The folders that were read, in order.
         var read: [String] = []
-        /// Runs while the tab is going to a folder, before it is there.
-        var whileGoing: () -> Void = {}
+        /// Runs while a folder is being read, before the answer is there.
+        var whileReading: () -> Void = {}
         var viewed: [String] = []
+        var viewedBeside: [String] = []
         var closed = 0
 
         var tab: FileBrowser.Tab {
             FileBrowser.Tab(
                 list: { folder in
+                    if self.slow.contains(folder) { for _ in 0..<50 { await Task.yield() } }
                     self.read.append(folder)
+                    self.whileReading()
                     return self.folders[folder]
                 },
                 goTo: { folder in
-                    if self.slow.contains(folder) { for _ in 0..<50 { await Task.yield() } }
                     if self.locked.contains(folder) { return "No permission to open " + folder }
                     self.went.append(folder)
-                    self.whileGoing()
                     return nil
                 },
                 view: { file in
                     if file.hasSuffix(".sh") { return "can't be shown" }
                     self.viewed.append(file)
+                    return nil
+                },
+                viewBeside: { file in
+                    if file.hasSuffix(".sh") { return "can't be shown" }
+                    self.viewedBeside.append(file)
                     return nil
                 },
                 close: { self.closed += 1 },
@@ -64,24 +70,54 @@ import Testing
         #expect(browser.name == "me" && browser.parent == "/home")
     }
 
-    @Test func aFolderTakesTheTabAlongAndAFileIsLookedAt() async {
+    @Test func aFolderIsLookedIntoAndAFileIsLookedAt() async {
         let machine = Machine()
         let browser = FileBrowser(folder: "/home/me", tab: machine.tab)
         await browser.load().value
         await browser.open(browser.items[1]).value   // Projects
-        #expect(browser.folder == "/home/me/Projects" && machine.went == ["/home/me/Projects"] && browser.items.isEmpty && !browser.isLoading)
+        // The shell stays where it is: looking around doesn't take it along.
+        #expect(browser.folder == "/home/me/Projects" && machine.went.isEmpty && browser.items.isEmpty && !browser.isLoading)
         await browser.up().value
-        #expect(browser.folder == "/home/me" && machine.went.last == "/home/me" && browser.items.count == 6)
+        #expect(browser.folder == "/home/me" && browser.items.count == 6)
         await browser.open(browser.items[4]).value   // notes.txt
         #expect(machine.viewed == ["/home/me/notes.txt"] && browser.folder == "/home/me" && browser.problem == nil)
-        // What can't be shown, or gone into, is said, and the browser stays where it is.
+        // What can't be shown is said, and the browser stays where it is.
         await browser.open(browser.items[5]).value
         #expect(browser.problem == "can't be shown")
-        machine.locked = ["/home/me/apps"]
-        await browser.open(browser.items[0]).value
-        #expect(browser.folder == "/home/me" && browser.problem == "No permission to open /home/me/apps" && browser.items.count == 6)
         browser.close()
-        #expect(machine.closed == 1 && browser.start == "/home/me")
+        #expect(machine.closed == 1 && machine.went.isEmpty && browser.start == "/home/me")
+    }
+
+    @Test func goHereTakesTheShellAlongAndIsDone() async {
+        let machine = Machine()
+        let browser = FileBrowser(folder: "/home/me", tab: machine.tab)
+        await browser.load().value
+        await browser.open(browser.items[1]).value   // Projects
+        await browser.goHere().value
+        #expect(machine.went == ["/home/me/Projects"] && machine.closed == 1)
+    }
+
+    @Test func aFolderTheShellCannotGoToSaysSoAndTheBrowserStays() async {
+        let machine = Machine()
+        machine.locked = ["/home/me/apps"]
+        let browser = FileBrowser(folder: "/home/me", tab: machine.tab)
+        await browser.load().value
+        await browser.open(browser.items[0]).value   // apps
+        await browser.goHere().value
+        #expect(machine.went.isEmpty && machine.closed == 0 && browser.folder == "/home/me/apps")
+        #expect(browser.problem == "No permission to open /home/me/apps")
+    }
+
+    @Test func aFileCanBeShownBesideAndAFolderIsLookedIntoAllTheSame() async {
+        let machine = Machine()
+        let browser = FileBrowser(folder: "/home/me", tab: machine.tab)
+        await browser.load().value
+        await browser.openBeside(browser.items[4]).value   // notes.txt
+        #expect(machine.viewedBeside == ["/home/me/notes.txt"] && machine.viewed.isEmpty && machine.closed == 0)
+        await browser.openBeside(browser.items[5]).value   // run.sh
+        #expect(browser.problem == "can't be shown")
+        await browser.openBeside(browser.items[1]).value   // Projects
+        #expect(browser.folder == "/home/me/Projects" && machine.viewedBeside.count == 1)
     }
 
     @Test func thePathAlongTheBottom() async {
@@ -95,7 +131,7 @@ import Testing
         await browser.go(to: "/").value
         #expect(browser.name == "/" && browser.parent == nil && browser.crumbs.count == 1 && browser.items.map(\.path) == ["/etc", "/home"])
         await browser.up().value
-        #expect(browser.folder == "/" && machine.went == ["/home", "/"])
+        #expect(browser.folder == "/" && machine.went.isEmpty)
         // A folder that can't be read says so.
         machine.folders["/etc"] = nil
         await browser.go(to: "/etc").value
@@ -106,12 +142,12 @@ import Testing
         let machine = Machine()
         machine.slow = ["/home"]
         let browser = FileBrowser(folder: "/home/me", tab: machine.tab)
-        // The folder is read, then two fast clicks: on a folder that takes a while to go to, and on another.
+        // The folder is read, then two fast clicks: on a folder that takes a while to read, and on another.
         browser.load()
         browser.go(to: "/home")
         await browser.go(to: "/").value
-        // The second waited for the first: the tab went to both in that order, and the browser shows where it is.
-        #expect(machine.went == ["/home", "/"] && machine.read == ["/home/me", "/home", "/"])
+        // The second waited for the first: both were read in that order, and the browser shows where it is.
+        #expect(machine.read == ["/home/me", "/home", "/"])
         #expect(browser.folder == "/" && browser.items.map(\.path) == ["/etc", "/home"] && !browser.isLoading)
         // Going up twice in a row is two steps, each from where the one before it came to.
         await browser.go(to: "/home/me/Projects").value
@@ -131,21 +167,20 @@ import Testing
         await second.value
         #expect(machine.closed == 1 && machine.went.isEmpty && machine.viewed.isEmpty && machine.read.isEmpty && browser.folder == "/home/me")
 
-        // Closed while the tab is on its way to a folder: the tab gets there (that can't be
-        // taken back), but the browser doesn't follow, reads nothing more, and what was
-        // clicked after it stays undone.
+        // Closed while a folder is being read: nothing more is read, and what was clicked
+        // after it stays undone.
         machine = Machine()
         browser = FileBrowser(folder: "/home/me", tab: machine.tab)
         await browser.load().value
-        machine.whileGoing = { [browser] in browser.close() }
+        machine.whileReading = { [browser] in browser.close() }
         first = browser.go(to: "/home")
         second = browser.go(to: "/")
         let third = browser.open(.init(name: "notes.txt", path: "/home/me/notes.txt", isFolder: false))
         await first.value
         await second.value
         await third.value
-        #expect(machine.closed == 1 && machine.went == ["/home"] && machine.read == ["/home/me"] && machine.viewed.isEmpty)
-        #expect(browser.folder == "/home/me" && browser.items.count == 6 && browser.problem == nil)
+        #expect(machine.closed == 1 && machine.went.isEmpty && machine.read == ["/home/me", "/home"] && machine.viewed.isEmpty)
+        #expect(browser.items.isEmpty && browser.problem == nil)
     }
 
     @Test func aPillCanRunACommand() async throws {

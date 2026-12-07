@@ -4,8 +4,10 @@ import UniformTypeIdentifiers
 
 /// The file browser: the tab's folder as a list to click through, opened by Swiftty's own
 /// `browse` command (which is what a click on the folder pill runs). A click on a folder
-/// goes there, and takes the tab along; a click on a file shows it in the viewer. The
-/// folders are the tab's machine's, read through its backend, so it works on a server too.
+/// looks into it, and the shell stays where it is until "Go Here" (⌥Return) takes it
+/// along; a click on a file shows it in the viewer, in the pane's place or (⇧Return) in a
+/// pane of its own beside it. The folders are the tab's machine's, read through its
+/// backend, so it works on a server too.
 @MainActor
 @Observable
 final class FileBrowser: Identifiable {
@@ -17,6 +19,8 @@ final class FileBrowser: Identifiable {
         var goTo: @MainActor (_ folder: String) async -> String?
         /// Show a file in the viewer; returns what went wrong, if anything.
         var view: @MainActor (_ file: String) async -> String?
+        /// Show a file in a pane of its own beside the tab's; returns what went wrong, if anything.
+        var viewBeside: @MainActor (_ file: String) async -> String?
         /// The browser is done with.
         var close: @MainActor () -> Void = {}
         var home: String?
@@ -41,7 +45,7 @@ final class FileBrowser: Identifiable {
     }
 
     nonisolated let id = UUID()
-    /// The folder being shown (the tab's own, once it has gone along).
+    /// The folder being shown.
     private(set) var folder: String
     /// The folder the browser opened on.
     let start: String
@@ -151,15 +155,32 @@ final class FileBrowser: Identifiable {
         problem = failure
     }
 
+    /// ⇧Return: a file in a pane of its own, beside this one. (A folder is looked into here.)
+    func openBeside(_ item: Item) -> Task<Void, Never> {
+        perform { browser in
+            guard !item.isFolder else { return await browser.move(to: item.path) }
+            let failure = await browser.tab.viewBeside(item.path)
+            guard !browser.isClosed else { return }
+            browser.problem = failure
+        }
+    }
+
+    /// "Go Here" (⌥Return): the folder being shown becomes the shell's, and the browser is done.
+    func goHere() -> Task<Void, Never> {
+        perform { browser in
+            let failure = await browser.tab.goTo(browser.folder)
+            guard !browser.isClosed else { return }
+            if let failure {
+                browser.problem = failure
+            } else {
+                browser.close()
+            }
+        }
+    }
+
+    /// Look into another folder. (The shell stays where it is.)
     private func move(to path: String) async {
         guard path != folder else { return }
-        let failure = await tab.goTo(path)
-        // (Closed meanwhile: the tab has gone there all the same, but there is nothing left to show it in.)
-        guard !isClosed else { return }
-        if let failure {
-            problem = failure
-            return
-        }
         problem = nil
         folder = path
         items = []
@@ -175,9 +196,10 @@ final class FileBrowser: Identifiable {
 /// The file browser, over the pane: a list of the folder, and the way to it along the bottom.
 struct FileBrowserView: View {
     @Bindable var browser: FileBrowser
-    /// Something is open over the browser (a file it showed): the keys are that one's, the
-    /// browser's shortcuts too.
-    var isCovered = false
+    /// The keys are the browser's: its buttons' shortcuts are theirs only then (another
+    /// pane's browser, or a list open in this one, may have buttons with the same keys).
+    @Environment(\.keyboardTarget) private var keyboardTarget
+    private var isCovered: Bool { keyboardTarget != .fileBrowser }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -186,7 +208,9 @@ struct FileBrowserView: View {
             ZStack {
                 FileList(items: browser.items, folder: browser.folder, isLoading: browser.isLoading, isRemote: browser.isRemote,
                          onOpen: { browser.open($0) },
-                         onUp: { browser.up() })
+                         onOpenBeside: { browser.openBeside($0) },
+                         onUp: { browser.up() },
+                         onGoHere: { browser.goHere() })
                 if browser.items.isEmpty && !browser.isLoading {
                     Text(browser.problem ?? "Nothing in this folder")
                         .foregroundStyle(.secondary)
@@ -227,6 +251,9 @@ struct FileBrowserView: View {
                 .toggleStyle(.button)
                 .keyboardShortcut(isCovered ? nil : KeyboardShortcut(".", modifiers: [.command, .shift]))   // as in Finder
                 .help("Show the files whose names start with a dot (⇧⌘.)")
+            Button("Go Here") { browser.goHere() }
+                .disabled(browser.folder == browser.start)
+                .help("Make this folder the shell's (⌥Return)")
             Button("Done") { browser.close() }
                 .keyboardShortcut(isCovered ? nil : .cancelAction)
         }
@@ -268,8 +295,9 @@ struct FileBrowserView: View {
     }
 }
 
-/// The folder's files and folders: one click opens, the arrows move, Return opens, ⌫ goes
-/// up, typing a name's start jumps to it. (⌘↑, ⇧⌘. and Escape are the header's buttons':
+/// The folder's files and folders: one click opens, the arrows move, Return opens, ⇧Return
+/// opens a file in a pane of its own, ⌥Return makes the folder the shell's, ⌫ goes up,
+/// typing a name's start jumps to it. (⌘↑, ⇧⌘. and Escape are the header's buttons':
 /// the table passes those keys on, and they get there.)
 private struct FileList: NSViewRepresentable {
     let items: [FileBrowser.Item]
@@ -277,12 +305,16 @@ private struct FileList: NSViewRepresentable {
     let isLoading: Bool
     let isRemote: Bool
     let onOpen: (FileBrowser.Item) -> Void
+    let onOpenBeside: (FileBrowser.Item) -> Void
     let onUp: () -> Void
+    let onGoHere: () -> Void
     @Environment(\.keyboardTarget) private var keyboardTarget
 
     final class Table: NSTableView {
         var onOpen: (() -> Void)?
+        var onOpenBeside: (() -> Void)?
         var onUp: (() -> Void)?
+        var onGoHere: (() -> Void)?
         /// The keys are the list's (nothing is open over the browser): it takes them when
         /// that becomes so, and when it comes into the window while that is so.
         var isKeyboardTarget = false { didSet { if isKeyboardTarget, !oldValue { takeKeyboard() } } }
@@ -292,25 +324,40 @@ private struct FileList: NSViewRepresentable {
             if isKeyboardTarget { takeKeyboard() }
         }
 
+        /// Select the row that many after the selected one, going round at the ends.
+        private func select(offset: Int) {
+            guard numberOfRows > 0 else { return }
+            let from = selectedRow >= 0 ? selectedRow : (offset > 0 ? -1 : 0)
+            let row = ((from + offset) % numberOfRows + numberOfRows) % numberOfRows
+            selectRowIndexes([row], byExtendingSelection: false)
+            scrollRowToVisible(row)
+        }
+
         // What a list of files does with a key, on top of what any table does with it:
         // Return (and ⌘↓, as in Finder) opens the selected row, ⌫ goes up.
         override func keyDown(with event: NSEvent) {
             let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
             switch (event.specialKey, modifiers) {
             case (.carriageReturn, []), (.enter, []), (.downArrow, .command): onOpen?()
+            case (.carriageReturn, .shift), (.enter, .shift): onOpenBeside?()
+            case (.carriageReturn, .option), (.enter, .option): onGoHere?()
             case (.delete, []): onUp?()
+            // Tab goes through the folder's rows, and round again (not on to the views behind the browser).
+            case (.tab, []): select(offset: 1)
+            case (.backTab, .shift), (.tab, .shift): select(offset: -1)
             default: super.keyDown(with: event)
             }
         }
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
         /// What is in the table, and the folder it is of.
         var items: [FileBrowser.Item] = []
         var folder = ""
         var isRemote = false
         var onOpen: (FileBrowser.Item) -> Void = { _ in }
+        var onOpenBeside: (FileBrowser.Item) -> Void = { _ in }
 
         func numberOfRows(in tableView: NSTableView) -> Int { items.count }
 
@@ -370,12 +417,39 @@ private struct FileList: NSViewRepresentable {
             onOpen(items[row])
         }
 
+        func openBeside(row: Int) {
+            guard items.indices.contains(row) else { return }
+            onOpenBeside(items[row])
+        }
+
         @objc func clicked(_ sender: NSTableView) { open(row: sender.clickedRow) }
+
+        // The row's menu (a right click): what the keys do, to be found without knowing them.
+        @objc func openClicked(_ sender: NSMenuItem) { if let row = sender.representedObject as? Int { open(row: row) } }
+        @objc func openBesideClicked(_ sender: NSMenuItem) { if let row = sender.representedObject as? Int { openBeside(row: row) } }
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            menu.removeAllItems()
+            guard let table = tableView, items.indices.contains(table.clickedRow) else { return }
+            let row = table.clickedRow
+            let open = NSMenuItem(title: "Open", action: #selector(openClicked(_:)), keyEquivalent: "")
+            open.target = self
+            open.representedObject = row
+            menu.addItem(open)
+            guard !items[row].isFolder else { return }
+            let beside = NSMenuItem(title: "Open in a Split", action: #selector(openBesideClicked(_:)), keyEquivalent: "")
+            beside.target = self
+            beside.representedObject = row
+            menu.addItem(beside)
+        }
+
+        weak var tableView: NSTableView?
 
         /// Bring the table up to date with the folder as it is now.
         func show(_ list: FileList, in table: NSTableView) {
             isRemote = list.isRemote
             onOpen = list.onOpen
+            onOpenBeside = list.onOpenBeside
             let moved = list.folder != folder
             guard list.items != items || moved else { return }
             // Coming back up, the folder that was left is the one selected.
@@ -420,6 +494,13 @@ private struct FileList: NSViewRepresentable {
         table.onOpen = { [weak coordinator, weak table] in
             if let table { coordinator?.open(row: table.selectedRow) }
         }
+        table.onOpenBeside = { [weak coordinator, weak table] in
+            if let table { coordinator?.openBeside(row: table.selectedRow) }
+        }
+        coordinator.tableView = table
+        let menu = NSMenu()
+        menu.delegate = coordinator
+        table.menu = menu
         scroll.documentView = table
         return scroll
     }
@@ -427,6 +508,7 @@ private struct FileList: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let table = scroll.documentView as? Table else { return }
         table.onUp = onUp
+        table.onGoHere = onGoHere
         context.coordinator.show(self, in: table)
         table.isKeyboardTarget = keyboardTarget == .fileBrowser
     }
@@ -440,7 +522,7 @@ extension View {
                 ZStack {
                     Color.black.opacity(0.25)
                         .onTapGesture { browser.close() }
-                    FileBrowserView(browser: browser, isCovered: pane.session != nil)
+                    FileBrowserView(browser: browser)
                         .id(browser.id)
                         .frame(maxWidth: 620)
                         .padding(.horizontal, 24)

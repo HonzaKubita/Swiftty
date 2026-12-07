@@ -7,6 +7,10 @@ extension EnvironmentValues {
     /// pane, in a pane that isn't its window's selected tab, and while something of the
     /// window's own has it (the host picker, a tab's name being edited).
     @Entry var keyboardTarget: PaneModel.FocusTarget = .none
+    /// The pane a view is part of is the one its window's commands act on (the selected
+    /// tab's pane with the keyboard): Return and Escape are its buttons', not those of
+    /// another pane's.
+    @Entry var isCommandPane = false
 }
 
 extension WindowState {
@@ -39,9 +43,19 @@ struct TerminalHost: NSViewRepresentable {
     /// far); nil to take the room that is offered (a full-screen program).
     var rows: Int?
     @Environment(\.keyboardTarget) private var keyboardTarget
+    @Environment(\.paneMenu) private var paneMenu
 
     final class Container: NSView {
         var isKeyboardTarget = false { didSet { if isKeyboardTarget, !oldValue { giveKeyboard() } } }
+        /// The pane's right-click menu (the terminal has none of its own, and passes the click on).
+        var paneMenu: (@MainActor () -> [MenuEntry])?
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            guard let entries = paneMenu?(), !entries.isEmpty else { return super.menu(for: event) }
+            let menu = NSMenu()
+            menu.add(entries)
+            return menu
+        }
 
         /// Hold the terminal view (taking it from the host that showed it before).
         func hold(_ terminal: TerminalView) {
@@ -69,6 +83,7 @@ struct TerminalHost: NSViewRepresentable {
 
     func updateNSView(_ container: Container, context: Context) {
         container.isKeyboardTarget = keyboardTarget == .terminal
+        container.paneMenu = paneMenu
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView container: Container, context: Context) -> CGSize? {
@@ -87,6 +102,31 @@ struct PaneView: View {
     let window: WindowState
 
     var body: some View {
+        ZStack {
+            // A file that is open (`view`, `edit`, the file browser) has the pane until it
+            // is closed: beside another pane it can be read while that one is worked in.
+            if let session = pane.session {
+                DocumentViewer(session: session)
+                    .id(session.id)
+                    .transition(.opacity)
+            } else {
+                terminal
+                    .transition(.opacity)
+            }
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .animation(.snappy(duration: 0.18), value: pane.session?.id)
+        // Each view that can hold the keyboard reads this, and takes it when it is its own.
+        .environment(\.keyboardTarget, window.focusTarget(of: pane))
+        .environment(\.isCommandPane, window.selectedTab?.pane === pane)
+        .environment(\.paneMenu, { [weak window, weak pane] in
+            if let window, let pane { window.menu(for: pane) } else { [] }
+        })
+    }
+
+    /// The pane as a terminal: the blocks or the running program, the prompt, and what
+    /// opens over them.
+    private var terminal: some View {
         Group {
             switch pane.displayMode {
             case .blocks:
@@ -112,11 +152,9 @@ struct PaneView: View {
         .environmentList(pane)
         .outputViewer(pane)
         .fileBrowser(pane)
-        .documentViewer(pane)
-        .background(Color(nsColor: .textBackgroundColor))
         .animation(.spring(duration: 0.35, bounce: 0.15), value: pane.usesNativePrompt)
-        // Each view that can hold the keyboard reads this, and takes it when it is its own.
-        .environment(\.keyboardTarget, window.focusTarget(of: pane))
+        // A right click anywhere in the pane that isn't something's own (a block has more to offer).
+        .contextMenu { MenuEntries(entries: window.menu(for: pane)) }
     }
 }
 
@@ -126,6 +164,22 @@ struct BlockList: View {
 
     /// Space between blocks, and between the newest block and the prompt.
     static let spacing: CGFloat = 10
+
+    @State private var position = ScrollPosition(edge: .bottom)
+    /// The list is at its end, and stays there as it grows. Scrolling away from the end
+    /// lets go of it; scrolling back to the end, or running a command, takes hold again.
+    @State private var follows = true
+
+    /// Where the list is, as far as following goes.
+    private struct Extent: Equatable {
+        /// How far the end of the list is below what is shown.
+        var toEnd: CGFloat
+        var content: CGFloat
+        var room: CGFloat
+
+        /// Near enough to the end to count as being there.
+        static let slack: CGFloat = 24
+    }
 
     var body: some View {
         ScrollView {
@@ -148,7 +202,25 @@ struct BlockList: View {
         // narrower then; SwiftUI has no setting for a bar that floats over the content.
         .scrollIndicators(.never)
         .defaultScrollAnchor(.bottom)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: Extent.self) { geometry in
+            Extent(toEnd: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.contentOffset.y - geometry.containerSize.height,
+                   content: geometry.contentSize.height, room: geometry.containerSize.height)
+        } action: { old, new in
+            if new.content != old.content || new.room != old.room {
+                // The list grew (a block, more output) or its room changed: it stays at its end, if it was there.
+                if follows, new.toEnd > 1 { position.scrollTo(edge: .bottom) }
+            } else {
+                // It was scrolled: away from the end, or back to it.
+                follows = new.toEnd < Extent.slack
+            }
+        }
+        // A command that starts is shown, wherever the list was.
+        .onChange(of: pane.running?.id) { _, running in
+            guard running != nil else { return }
+            follows = true
+            position.scrollTo(edge: .bottom)
+        }
     }
 }
 
@@ -173,6 +245,12 @@ struct BlockCardStyle: ViewModifier {
 struct BlockCard: View {
     let pane: PaneModel
     let block: CommandBlock
+    @Environment(\.paneMenu) private var paneMenu
+
+    /// A right click on the block: what the block offers, then what its pane does.
+    private var menu: [MenuEntry] {
+        pane.menu(for: block) + [.divider] + (paneMenu?() ?? [])
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -192,6 +270,21 @@ struct BlockCard: View {
                 Spacer(minLength: 12)
                 if let shell = block.viaShell { ShellBadge(name: shell) }
                 BlockBadge(exitCode: block.exitCode, duration: block.duration)
+                // The block's own menu, for whoever doesn't right-click.
+                Menu {
+                    MenuEntries(entries: pane.menu(for: block))
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 18, height: 16)
+                        .contentShape(.rect)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .foregroundStyle(.secondary)
+                .help("Copy, find, run again")
             }
             if block.hiddenLines > 0 {
                 // A long output shows its end; all of it opens in the viewer.
@@ -205,27 +298,11 @@ struct BlockCard: View {
                 .controlSize(.small)
             }
             if !block.preview.isEmpty {
-                OutputText(text: block.preview)
+                OutputText(text: block.preview, menu: { menu })
             }
         }
         .modifier(BlockCardStyle(failed: block.failed))
-        .contextMenu {
-            if block.hiddenLines > 0 {
-                Button("Show All Output") { pane.viewing = block }
-                Divider()
-            }
-            Button("Copy Command") { copy(block.command) }
-            Button("Copy Output") { copy(block.output.plainText) }
-            Button("Copy Command and Output") { copy(block.command + "\n" + block.output.plainText) }
-            Divider()
-            Button("Run Again") { pane.rerun(block) }
-                .disabled(pane.shellState != .prompt)
-        }
-    }
-
-    private func copy(_ s: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(s, forType: .string)
+        .contextMenu { MenuEntries(entries: menu) }
     }
 }
 
@@ -721,6 +798,7 @@ struct ConnectionBar: View {
 struct OfferView: View {
     let pane: PaneModel
     let offer: PaneModel.Offer
+    @Environment(\.isCommandPane) private var isFocused
 
     private var details: String {
         // (Its size is said when it is known.)
@@ -740,11 +818,11 @@ struct OfferView: View {
         HStack(spacing: 10) {
             Button("Install") { pane.acceptOffer() }
                 .buttonStyle(.glassProminent)
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(isFocused ? .defaultAction : nil)
             Text(verbatim: "Return").font(.caption).foregroundStyle(.tertiary)
             Button("Use Its Own Shell") { pane.declineOffer() }
                 .buttonStyle(.glass)
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(isFocused ? .cancelAction : nil)
             Text(verbatim: "Esc").font(.caption).foregroundStyle(.tertiary)
         }
     }

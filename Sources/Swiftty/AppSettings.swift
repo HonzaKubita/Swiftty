@@ -111,6 +111,8 @@ final class AppSettings {
     var optionIsMeta: Bool { didSet { storage.set(optionIsMeta, forKey: "optionIsMeta"); TerminalEngine.optionComposes = !optionIsMeta } }
     /// Ask before closing a tab while a command runs in it, and before quitting with any.
     var confirmCloseBusy: Bool { didSet { storage.set(confirmCloseBusy, forKey: "confirmCloseBusy") } }
+    /// The tabs are shown along the top of the window too (they are always in the sidebar).
+    var showTabBar: Bool { didSet { storage.set(showTabBar, forKey: "showTabBar") } }
     var quickTerminalEnabled: Bool { didSet { storage.set(quickTerminalEnabled, forKey: "quickTerminalEnabled") } }
     var hotkey: Hotkey {
         didSet {
@@ -151,6 +153,7 @@ final class AppSettings {
         func flag(_ key: String, unset: Bool) -> Bool { storage.object(forKey: key) as? Bool ?? unset }
         optionIsMeta = flag("optionIsMeta", unset: true)
         confirmCloseBusy = flag("confirmCloseBusy", unset: true)
+        showTabBar = flag("showTabBar", unset: true)
         quickTerminalEnabled = flag("quickTerminalEnabled", unset: true)
         hideDockWithoutWindows = flag("hideDockWithoutWindows", unset: true)
         let onboarded = flag("onboardingDone", unset: false)

@@ -7,8 +7,22 @@ that has no section here.
 
 ## 0.5.2
 
+### New
+
+- **Split a tab into panes.** ⌘D puts another shell to the right, ⇧⌘D below, and with ⌥ held to the left or above; each pane can be split again. ⌥⌘ with an arrow goes to the pane on that side, ⌃⌘ with an arrow moves the divider (or drag it; a double click centres it), and ⌘W closes the pane that has the keyboard. A click into a pane gives it the keyboard.
+- **A file can stay open beside your terminal.** `view` and `edit` now show the file in the pane's place, not floating over it: split the tab, and the file is up in one pane while you work in the other. In the file browser, ⇧Return (or a right click) opens a file in a split of its own, which goes again when you close the file.
+- **A menu on every block.** The ••• button at a block's top right copies its command or its output, finds in its output, shows all of it, or runs it again. A right click on a block offers the same, and Shell › Find in the Last Output (⇧⌘F) finds without the mouse.
+- **A right click in a pane** splits it to any side, shows its variables, clears it, or closes it.
+- **Tab goes through the file browser's rows**, and round again at the end; ⇧Tab goes back.
+- **A tab can have an icon.** Choose Icon… in a tab's right-click menu (or Tabs › Choose Tab Icon…, ⇧⌘I) opens a picker of symbols; the icon shows in the sidebar and along the top. **Tabs › Rename Tab… (⇧⌘R)** renames the selected tab without the mouse.
+- **The tabs along the top can be hidden**, for working with the sidebar alone: Tabs › Show Tab Bar, or Settings.
+- **Tabs can be dragged.** Drag a tab along the top or in the sidebar to put it somewhere else among its machine's tabs, or into another window: it moves there with everything that runs in it.
+- **A right click on a tab along the top** opens the tab's menu, as in the sidebar. **A right click on the sidebar** offers New Tab and New Tab on….
+
 ### Fixed
 
+- **The tabs along the top stay when the sidebar is opened or closed.** They could vanish into the toolbar's » menu and not come back. The tabs are now in a bar of Swiftty's own at the window's top edge, not in the system's toolbar.
+- **The list follows new commands again after you scroll.** Once you had scrolled up and back down, new blocks appeared below the edge. The list now stays at its end whenever it is there, and a command you run brings it back to the end from wherever you had scrolled.
 - **No stub of a scroll bar in an empty tab.** A small piece of the scroll bar could sit just above the prompt before there was anything to scroll.
 - **The list follows a finished command at once.** When a command ended, the list could sit a little short of its end for a moment before catching up.
 - **The keyboard is where you expect it.** After a command or a full-screen program ended, or after a file, the file browser, the variables list or the host picker was closed, typing could go nowhere, or to a finished block. The prompt, the running program and whatever is open over the tab now each take the keyboard when it is their turn.
@@ -23,6 +37,7 @@ that has no section here.
 
 ### Changed
 
+- The file browser no longer takes the shell along as you click through folders. **Go Here** (⌥Return) makes the folder you are looking at the shell's folder.
 - The block list has no scroll bar for now. The system's bar takes room of its own when a mouse is plugged in, which made the blocks change width; scrolling itself works as before.
 - The prompt's keys go through the system's text input: Return, Tab, Escape and the arrows follow your own key bindings if you have any, and an input method that is composing gets them first. ⌃C and ⌃U empty the line as an edit that ⌘Z takes back.
 - Running a block's command again, or clicking a pill, leaves what you were typing in the prompt.

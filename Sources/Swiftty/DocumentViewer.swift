@@ -212,9 +212,13 @@ extension DocumentSession: @MainActor NSTextStorageDelegate {
     }
 }
 
-/// The editor and the viewer, over the pane.
+/// The editor and the viewer, in the pane's place.
 struct DocumentViewer: View {
     @Bindable var session: DocumentSession
+    /// The keys are the file's: its buttons' shortcuts are theirs only then (a file open
+    /// in another pane has buttons with the same keys).
+    @Environment(\.keyboardTarget) private var keyboardTarget
+    private var hasKeys: Bool { keyboardTarget == .document }
 
     private var document: OpenDocument { session.document }
 
@@ -236,8 +240,6 @@ struct DocumentViewer: View {
                 preview
             }
         }
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
-        .shadow(color: .black.opacity(0.25), radius: 24, y: 10)
         .confirmationDialog("Save the changes to \(document.name)?", isPresented: $session.askingToClose) {
             Button("Save") { Task { if await session.save() { session.close() } } }
             Button("Don't Save", role: .destructive) { session.close() }
@@ -321,7 +323,7 @@ struct DocumentViewer: View {
             // There whenever the file can be edited, so the buttons beside it stay where they are.
             if session.mode == .edit || session.canSwitch {
                 Button("Save") { Task { await session.save() } }
-                    .keyboardShortcut("s")
+                    .keyboardShortcut(hasKeys ? KeyboardShortcut("s") : nil)
                     .disabled(!session.canSave)
             } else if session.mode == .preview, let local = session.local, !session.isRemote {
                 Button("Open") { NSWorkspace.shared.open(local) }
@@ -331,7 +333,7 @@ struct DocumentViewer: View {
             // when they have the keys, and it comes here; a text view keeps Escape to itself,
             // closes its find bar with it, and otherwise asks for the same as Done.
             Button("Done") { session.requestClose() }
-                .keyboardShortcut(.cancelAction)
+                .keyboardShortcut(hasKeys ? .cancelAction : nil)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -343,13 +345,17 @@ struct DocumentViewer: View {
 /// is typed doesn't go to the prompt underneath, and Escape reaches Done.
 private struct TakesKeys: ViewModifier {
     @FocusState private var hasKeys: Bool
+    @Environment(\.keyboardTarget) private var keyboardTarget
 
     func body(content: Content) -> some View {
         content
             .focusable()
             .focusEffectDisabled()
             .focused($hasKeys)
-            .onAppear { hasKeys = true }
+            // (Also when the keys come back to the file's pane from another one.)
+            .onChange(of: keyboardTarget == .document, initial: true) { _, isTarget in
+                if isTarget { hasKeys = true }
+            }
     }
 }
 
@@ -870,25 +876,5 @@ private struct ValuesTableView: NSViewRepresentable {
         guard let table = scroll.documentView as? Table else { return }
         context.coordinator.show(values, in: table)
         table.isKeyboardTarget = keyboardTarget == .document
-    }
-}
-
-extension View {
-    /// Shows the editor or the viewer over this view while the pane has a file open.
-    func documentViewer(_ pane: PaneModel) -> some View {
-        overlay {
-            if let session = pane.session {
-                ZStack {
-                    Color.black.opacity(0.25)
-                    DocumentViewer(session: session)
-                        .id(session.id)
-                        .padding(.horizontal, 24)
-                        .padding(.top, 64)
-                        .padding(.bottom, 24)
-                }
-                .transition(.opacity)
-            }
-        }
-        .animation(.snappy(duration: 0.18), value: pane.session?.id)
     }
 }

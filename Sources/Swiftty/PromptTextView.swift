@@ -44,6 +44,15 @@ final class PromptTextView: NSTextView {
         enclosingScrollView?.invalidateIntrinsicContentSize()
     }
 
+    /// The pane's right-click menu, shown after the text's own (Cut, Copy, Paste).
+    var paneMenu: (@MainActor () -> [MenuEntry])?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        if let entries = paneMenu?() { menu.add(entries) }
+        return menu
+    }
+
     private var controller: PromptController? { delegate as? PromptController }
     /// The key press being handled, while one is.
     private var key: NSEvent?
@@ -229,6 +238,7 @@ final class PromptTextView: NSTextView {
 struct PromptField: NSViewRepresentable {
     let controller: PromptController
     @Environment(\.keyboardTarget) private var keyboardTarget
+    @Environment(\.paneMenu) private var paneMenu
 
     /// The prompt grows with its text up to this height; past it, it scrolls.
     static let maxHeight: CGFloat = 160
@@ -252,6 +262,7 @@ struct PromptField: NSViewRepresentable {
         view.placeholder = controller.argumentHelp?.placeholder
         view.coloring = controller.coloring
         view.isKeyboardTarget = keyboardTarget == .prompt
+        view.paneMenu = paneMenu
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView scroll: NSScrollView, context: Context) -> CGSize? {

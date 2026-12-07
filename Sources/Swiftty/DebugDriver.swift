@@ -19,6 +19,11 @@ import TerminalKit
 ///                         a letter, digit or punctuation mark, or esc, return, tab, delete, up,
 ///                         down, left, right, space; with cmd, shift, alt (opt), ctrl before it
 ///     press Save          click the button (or segment) with that title, in any window
+///     scroll X Y LINES    turn the scroll wheel over a point of the front window, that many
+///                         lines up (or down, when negative)
+///     drag X1 Y1 X2 Y2    press at the first point of the front window, move to the second, let go
+///     rightclick X Y      a right click at such a point (the menu that opens takes the keys:
+///                         `key esc` closes it)
 ///     click X Y [N]       a real click (N of them in a row: 2 is a double click), at a point
 ///                         counted from the front window's top left corner
 ///     look edit           the open file's Edit / View switch ("edit", or anything else for looking)
@@ -104,6 +109,15 @@ enum DebugDriver {
         case "click":
             let numbers = rest.split(separator: " ").compactMap { Double($0) }
             if numbers.count >= 2 { click(x: numbers[0], y: numbers[1], count: numbers.count > 2 ? Int(numbers[2]) : 1) }
+        case "drag":
+            let n = rest.split(separator: " ").compactMap { Double($0) }
+            if n.count == 4 { await drag(from: NSPoint(x: n[0], y: n[1]), to: NSPoint(x: n[2], y: n[3])) }
+        case "rightclick":
+            let numbers = rest.split(separator: " ").compactMap { Double($0) }
+            if numbers.count >= 2 { click(x: numbers[0], y: numbers[1], right: true) }
+        case "scroll":
+            let numbers = rest.split(separator: " ").compactMap { Double($0) }
+            if numbers.count == 3 { scroll(x: numbers[0], y: numbers[1], lines: Int32(numbers[2])) }
         case "mark":
             log("MARK \(rest)")
         case "frame":
@@ -397,15 +411,52 @@ enum DebugDriver {
     }
 
     /// Real clicks, one after the other, at a point counted from the window's top left corner.
-    private static func click(x: Double, y: Double, count: Int = 1) {
+    private static func click(x: Double, y: Double, count: Int = 1, right: Bool = false) {
         guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         let point = NSPoint(x: x, y: Double(window.frame.height) - y)
         for number in 1...max(count, 1) {
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            for type in right ? [NSEvent.EventType.rightMouseDown, .rightMouseUp] : [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: number, pressure: 1) else { continue }
                 NSApp.postEvent(event, atStart: false)
             }
+        }
+    }
+
+    /// Press at one point of the front window, move to another in steps, and let go (points
+    /// counted from the window's top left corner).
+    private static func drag(from: NSPoint, to: NSPoint) async {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        func post(_ type: NSEvent.EventType, _ point: NSPoint) {
+            let location = NSPoint(x: point.x, y: Double(window.frame.height) - point.y)
+            if let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                NSApp.postEvent(event, atStart: false)
+            }
+        }
+        post(.leftMouseDown, from)
+        try? await Task.sleep(for: .milliseconds(120))
+        let steps = 12
+        for step in 1...steps {
+            let t = Double(step) / Double(steps)
+            post(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t))
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        post(.leftMouseUp, to)
+    }
+
+    /// Turn the scroll wheel over a point of the front window (counted from its top left
+    /// corner): that many lines up (positive) or down.
+    private static func scroll(x: Double, y: Double, lines: Int32) {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+              let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0) else { return }
+        // (Quartz counts from the top left of the main screen.)
+        let top = (NSScreen.screens.first?.frame.maxY ?? 0) - window.frame.maxY
+        wheel.location = CGPoint(x: window.frame.minX + x, y: top + y)
+        guard let event = NSEvent(cgEvent: wheel) else { return }
+        // The event is the window's own: it goes to the view under that point.
+        if let view = window.contentView?.hitTest(window.contentView?.convert(NSPoint(x: x, y: window.frame.height - y), from: nil) ?? .zero) {
+            view.scrollWheel(with: event)
         }
     }
 

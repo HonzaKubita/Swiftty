@@ -209,7 +209,7 @@ struct QuickTerminalView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 if !state.tabs.isEmpty {
-                    TabStrip(state: state, width: max(300, width - 80))
+                    TabStrip(state: state)
                 } else {
                     Spacer()
                 }
@@ -225,7 +225,7 @@ struct QuickTerminalView: View {
             .padding(.bottom, 6)
             Group {
                 if let tab = state.selectedTab {
-                    PaneView(pane: tab.pane, window: state).id(tab.id)
+                    TabPanes(tab: tab, window: state).id(tab.id)
                 } else {
                     Color.clear
                 }

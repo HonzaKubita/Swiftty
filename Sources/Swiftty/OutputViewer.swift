@@ -8,8 +8,9 @@ struct OutputViewer: View {
     let pane: PaneModel
     let block: CommandBlock
 
-    /// Something else is open over this (a file, the file browser): Escape is that one's.
-    private var isCovered: Bool { pane.session != nil || pane.browser != nil }
+    /// The keys are someone else's (a file browser open over this, another pane): so is Escape.
+    @Environment(\.keyboardTarget) private var keyboardTarget
+    private var isCovered: Bool { keyboardTarget != .output }
 
     var body: some View {
         ZStack {
@@ -36,7 +37,7 @@ struct OutputViewer: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 Divider()
-                ScrollingOutput(text: block.output, onCancel: close)
+                ScrollingOutput(text: block.output, opensFinding: pane.findsInViewing, onCancel: close)
             }
             .glassEffect(.regular, in: .rect(cornerRadius: 16))
             .shadow(color: .black.opacity(0.25), radius: 24, y: 10)
@@ -57,6 +58,8 @@ struct OutputViewer: View {
 /// output opens at once.
 private struct ScrollingOutput: NSViewRepresentable {
     let text: StyledText
+    /// The find bar is up from the start ("Find in Output…").
+    let opensFinding: Bool
     let onCancel: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.keyboardTarget) private var keyboardTarget
@@ -66,7 +69,14 @@ private struct ScrollingOutput: NSViewRepresentable {
         /// What it shows, and in which appearance's colours.
         var shown: StyledText?
         var shownDark = false
+        var opensFinding = false
         private var hasOpened = false
+
+        override func viewDidMoveToWindow() {
+            // (The text takes the keys first, and the find bar's field takes them from it.)
+            super.viewDidMoveToWindow()
+            if window != nil, opensFinding { find(.showFindInterface) }
+        }
 
         override func layout() {
             super.layout()
@@ -91,6 +101,7 @@ private struct ScrollingOutput: NSViewRepresentable {
         view.autoresizingMask = [.width]
         view.textContainer?.widthTracksTextView = true
         scroll.documentView = view
+        view.opensFinding = opensFinding
         view.isEditable = false
         view.isSelectable = true
         view.drawsBackground = false

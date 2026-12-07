@@ -35,6 +35,7 @@ struct GeneralSettings: View {
             }
             Section("Tabs") {
                 Toggle("Ask before closing a tab with a running command", isOn: $settings.confirmCloseBusy)
+                Toggle("Show the tabs along the top of the window", isOn: $settings.showTabBar)
             }
             if Updater.shared.isAvailable {
                 Section("Updates") {

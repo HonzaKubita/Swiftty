@@ -2,21 +2,36 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// One tab: a shell kept by Swiftty's backend, on this Mac or on another machine.
+/// One tab: one pane, or several sharing its room. Each pane is a shell of its own, kept by
+/// Swiftty's backend, on the tab's machine (this Mac or another).
 @MainActor
 @Observable
 final class TabModel: Identifiable, Hashable {
     nonisolated let id = UUID()
-    let pane: PaneModel
+    /// How the tab's room is shared between its panes.
+    private(set) var layout: SplitTree<PaneModel>
+    /// The pane that has the keyboard while the tab is the selected one, and that the
+    /// menu's commands act on.
+    private(set) var pane: PaneModel
     /// A name the person gave the tab, if any.
     var customName: String?
+    /// An icon the person gave the tab (a system symbol's name), if any.
+    var icon: String?
+    /// The last pane is gone: the tab is to go too.
+    @ObservationIgnored var onEmpty: (() -> Void)?
 
     let host: HostModel
 
     init(host: HostModel, cwd: String?) {
         self.host = host
-        pane = PaneModel(cwd: host.isLocal ? cwd : nil, ssh: host.destination, hostName: host.name)
+        let first = PaneModel(cwd: host.isLocal ? cwd : nil, ssh: host.destination, hostName: host.name)
+        pane = first
+        layout = .leaf(first)
+        adopt(first)
     }
+
+    /// The tab's panes, in reading order.
+    var panes: [PaneModel] { layout.leaves }
 
     /// What the tab is called: its custom name, else the running command, the folder, or the title.
     var title: String {
@@ -30,13 +45,103 @@ final class TabModel: Identifiable, Hashable {
     var path: String { pane.shell.abbreviated(pane.cwd) }
 
     /// True while a command runs in it (closing the tab would end that command).
-    var isBusy: Bool { pane.running != nil }
+    var isBusy: Bool { panes.contains { $0.running != nil } }
 
-    /// True while a file is open in it with changes that aren't saved (closing the tab would lose them).
-    var hasUnsavedFile: Bool { pane.session?.isEdited == true }
+    /// A pane with a file open that has changes that aren't saved (closing the tab would lose them).
+    var paneWithUnsavedFile: PaneModel? { panes.first { $0.session?.isEdited == true } }
+    var hasUnsavedFile: Bool { paneWithUnsavedFile != nil }
+
+    // MARK: Panes
+
+    /// What a pane asks of its tab.
+    private func adopt(_ new: PaneModel) {
+        // `exit`, or what the pane was there for is done: the pane goes.
+        new.onExit = { [weak self, weak new] in
+            if let self, let new { self.close(new) }
+        }
+        new.onOpenBeside = { [weak self, weak new] document in
+            if let self, let new { self.open(document, beside: new) }
+        }
+    }
+
+    /// A pane on the tab's machine, starting in the folder `other` is in (on this Mac;
+    /// another machine's folder is only known to its backend).
+    private func newPane(like other: PaneModel, in folder: String? = nil) -> PaneModel {
+        let new = PaneModel(cwd: host.isLocal ? (folder ?? other.cwd) : nil, ssh: host.destination, hostName: host.name)
+        adopt(new)
+        return new
+    }
+
+    /// Give a pane the keyboard (a click into it).
+    func focus(_ other: PaneModel) {
+        if layout.contains(other) { pane = other }
+    }
+
+    /// ⌥⌘ with an arrow: the pane next to the one that has the keyboard.
+    func focus(_ direction: SplitDirection) {
+        if let next = layout.neighbor(of: pane, direction) { pane = next }
+    }
+
+    /// ⌘D, ⇧⌘D and their ⌥ twins: another shell on that side of the pane that has the
+    /// keyboard, which gets the keyboard.
+    @discardableResult
+    func split(_ direction: SplitDirection) -> PaneModel {
+        let new = newPane(like: pane)
+        layout = layout.inserting(new, direction, of: pane)
+        pane = new
+        return new
+    }
+
+    /// Show a file in a pane of its own, to the right of `source` (the file browser's
+    /// "open beside"). The pane is there for the file: it goes when the file is closed.
+    private func open(_ document: OpenDocument, beside source: PaneModel) {
+        let new = newPane(like: source, in: (document.path as NSString).deletingLastPathComponent)
+        new.show(document)
+        layout = layout.inserting(new, beside: source, axis: .sideBySide)
+        pane = new
+    }
+
+    /// ⌃⌘ with an arrow: the divider beside the pane that has the keyboard goes that way.
+    func moveDivider(_ direction: SplitDirection) {
+        layout = layout.movingDivider(nearest: pane, direction)
+    }
+
+    /// A divider was dragged.
+    func setShare(_ share: Double, ofSplit split: UUID) {
+        layout = layout.settingShare(share, ofSplit: split)
+    }
+
+    /// Close a pane: what runs in it ends, and what shared a split with it gets its room.
+    /// The last pane takes the tab with it.
+    func close(_ closed: PaneModel) {
+        guard layout.contains(closed) else { return }
+        // The keyboard goes to the pane that was beside it.
+        let leaves = layout.leaves
+        let index = leaves.firstIndex(of: closed) ?? 0
+        closed.stop()
+        guard let rest = layout.removing(closed) else {
+            onEmpty?()
+            return
+        }
+        layout = rest
+        if pane === closed {
+            let left = rest.leaves
+            pane = left[min(max(index - 1, 0), left.count - 1)]
+        }
+    }
+
+    /// The tab is going: every shell in it ends.
+    func stop() {
+        for pane in panes { pane.stop() }
+    }
 
     nonisolated static func == (a: TabModel, b: TabModel) -> Bool { a.id == b.id }
     nonisolated func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+extension PaneModel: Hashable {
+    nonisolated static func == (a: PaneModel, b: PaneModel) -> Bool { a === b }
+    nonisolated func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
 /// What a new window is asked to open with. Every request is its own (the token): for a
@@ -107,16 +212,79 @@ struct WindowGreeting: Equatable {
 @Observable
 final class WindowState {
     /// Tabs on the same host sit together, in the order the hosts first appeared.
-    private(set) var tabs: [TabModel] = []
-    var selectedTab: TabModel?
+    private(set) var tabs: [TabModel] {
+        get { tabList }
+        set { withAnimation(Self.tabMotion) { tabList = newValue } }
+    }
+    var selectedTab: TabModel? {
+        get { shownTab }
+        set { withAnimation(Self.tabMotion) { shownTab = newValue } }
+    }
+    /// How the window's views follow a change of its tabs or of the selected one: a tab
+    /// makes room for a new one, the selection moves to the next. Every such change is
+    /// made with it, wherever it comes from (a click, the menu, a tab that ended).
+    static let tabMotion = Animation.spring(duration: 0.3, bounce: 0.15)
+    private var tabList: [TabModel] = []
+    private var shownTab: TabModel?
     /// Set when the last tab closed: the window should close too.
     private(set) var isEmpty = false
     /// ⌘⇧T: the "new tab on which host?" picker is showing.
     var pickingHost = false
     /// A tab's name is being edited: the keyboard is that field's until it is done.
     var editingTabName = false
+    /// The tab whose name field is up, and where: the window shows a tab in its strip and in
+    /// its sidebar, and the field is in the one that was asked.
+    struct Renaming: Equatable {
+        enum Place { case strip, sidebar }
+        var tab: TabModel
+        var place: Place
+    }
+    var renaming: Renaming?
+    /// Where a tab that is being dragged over this window's tabs would go: just before or
+    /// just after one of them, in the strip or in the sidebar. A line is drawn there.
+    struct Insertion: Equatable {
+        var tab: TabModel
+        var after: Bool
+        var place: Renaming.Place
+    }
+    var insertion: Insertion? {
+        get { shownInsertion }
+        set { withAnimation(.snappy(duration: 0.16)) { shownInsertion = newValue } }
+    }
+    private var shownInsertion: Insertion?
+
+    /// The place beside a tab, said one way: the room between two tabs of a machine is
+    /// "before the second" (never "after the first"), so the line drawn there has one place
+    /// to be whichever of the two the pointer is over. Only after a machine's last tab is
+    /// it "after".
+    func insertion(beside tab: TabModel, after: Bool, place: Renaming.Place) -> Insertion {
+        if after, let index = tabs.firstIndex(of: tab), tabs.indices.contains(index + 1), tabs[index + 1].host.id == tab.host.id {
+            return Insertion(tab: tabs[index + 1], after: false, place: place)
+        }
+        return Insertion(tab: tab, after: after, place: place)
+    }
+    /// The tab whose icon picker is up, and where (as for the name field).
+    var pickingIcon: Renaming?
+
+    /// Where the menu's commands show something of the selected tab's: along the top where
+    /// the tabs are shown there, else in the sidebar.
+    private var spotOfSelectedTab: Renaming? {
+        selectedTab.map { Renaming(tab: $0, place: isQuickTerminal || app.settings.showTabBar ? .strip : .sidebar) }
+    }
+
+    /// Tabs › Rename Tab…: the selected tab's name field comes up.
+    func renameSelectedTab() {
+        if let spot = spotOfSelectedTab { renaming = spot }
+    }
+
+    /// Tabs › Choose Tab Icon…: the selected tab's icon picker comes up.
+    func chooseIconOfSelectedTab() {
+        if let spot = spotOfSelectedTab { pickingIcon = spot }
+    }
     /// A busy tab the person asked to close, waiting for their answer.
     var closing: TabModel?
+    /// A busy pane (one of several in its tab) the person asked to close, waiting for their answer.
+    var closingPane: PaneModel?
     /// The sheet over the window, if any. It is put up with `present(_:)`; the sheet's own
     /// dismissal sets this back to nil.
     var sheet: WindowSheet?
@@ -133,7 +301,7 @@ final class WindowState {
     }
 
     /// A sheet or a question is up over the window: the menu's commands wait until it is answered.
-    var isPresenting: Bool { sheet != nil || closing != nil }
+    var isPresenting: Bool { sheet != nil || closing != nil || closingPane != nil }
 
     /// The sidebar's selection. A click on the list's empty space selects nothing there, and
     /// a window always shows one of its tabs: that leaves the selection as it is.
@@ -146,6 +314,12 @@ final class WindowState {
     var isAskingToClose: Bool {
         get { closing != nil }
         set { if !newValue { closing = nil } }
+    }
+
+    /// Whether the "close this busy pane?" question is up.
+    var isAskingToClosePane: Bool {
+        get { closingPane != nil }
+        set { if !newValue { closingPane = nil } }
     }
 
     /// The sidebar's sections: each host with its tabs.
@@ -181,7 +355,7 @@ final class WindowState {
         // known once the backend runs there.)
         let cwd = selectedTab.flatMap { $0.host.id == host.id && host.isLocal ? $0.pane.cwd : nil }
         let tab = TabModel(host: host, cwd: cwd)
-        tab.pane.onExit = { [weak self, weak tab] in
+        tab.onEmpty = { [weak self, weak tab] in
             if let self, let tab { self.remove(tab) }
         }
         // Next to the host's other tabs.
@@ -213,7 +387,7 @@ final class WindowState {
         switch Self.closeStep(unsavedFile: tab.hasUnsavedFile, busy: tab.isBusy, confirmsBusy: app.settings.confirmCloseBusy) {
         case .askAboutFile:
             selectedTab = tab
-            tab.pane.session?.requestClose()
+            askAboutUnsavedFile(in: tab)
         case .askAboutProgram:
             closing = tab
         case .close:
@@ -221,7 +395,36 @@ final class WindowState {
         }
     }
 
-    /// What ⌘W closes: whatever is over the selected tab, topmost first, then the tab.
+    /// Close one pane of the selected tab, asking first when that would lose something.
+    /// The tab's only pane is the tab: it is asked about as one.
+    func requestClose(_ pane: PaneModel, of tab: TabModel) {
+        guard tab.panes.count > 1 else { return requestClose(tab) }
+        switch Self.closeStep(unsavedFile: pane.session?.isEdited == true, busy: pane.running != nil, confirmsBusy: app.settings.confirmCloseBusy) {
+        case .askAboutFile:
+            tab.focus(pane)
+            pane.session?.requestClose()
+        case .askAboutProgram:
+            closingPane = pane
+        case .close:
+            tab.close(pane)
+        }
+    }
+
+    /// The answer to "close this busy pane?" was yes.
+    func close(_ pane: PaneModel) {
+        closingPane = nil
+        tabs.first { $0.panes.contains(pane) }?.close(pane)
+    }
+
+    /// Show the tab's file with changes that aren't saved, and ask about it.
+    private func askAboutUnsavedFile(in tab: TabModel) {
+        guard let pane = tab.paneWithUnsavedFile else { return }
+        tab.focus(pane)
+        pane.session?.requestClose()
+    }
+
+    /// What ⌘W closes: whatever is over the pane that has the keyboard, topmost first, then
+    /// the pane (and with the last pane, the tab).
     enum Front: Equatable {
         case hostPicker, file, fileBrowser, output, variables, tab
     }
@@ -254,7 +457,7 @@ final class WindowState {
         case .variables:
             pane.showingEnvironment = false
         case .tab:
-            requestClose(tab)
+            requestClose(pane, of: tab)
         }
     }
 
@@ -263,7 +466,7 @@ final class WindowState {
     func askAboutUnsavedFile() -> Bool {
         guard let tab = tabs.first(where: \.hasUnsavedFile) else { return false }
         selectedTab = tab
-        tab.pane.session?.requestClose()
+        askAboutUnsavedFile(in: tab)
         return true
     }
 
@@ -298,20 +501,67 @@ final class WindowState {
     /// Close a tab: what runs in it ends.
     func close(_ tab: TabModel) {
         if closing == tab { closing = nil }
-        tab.pane.stop()
+        tab.stop()
         remove(tab)
+
     }
 
     /// The window is going away: every shell in it ends.
     func closeAll() {
-        for tab in tabs { tab.pane.stop() }
+        for tab in tabs { tab.stop() }
         tabs = []
         selectedTab = nil
+    }
+
+    // MARK: Dragging tabs
+
+    /// The order of a window's tabs once one has been dropped: beside another tab of its
+    /// machine it goes just before or just after that tab; anywhere else (another machine's
+    /// tab, empty room) it goes to the end of its machine's tabs, which stay together.
+    /// - Parameters:
+    ///   - tabs: the tabs in order, each with the machine it is on, the dropped one among them or not.
+    ///   - target: the tab it was dropped beside; nil for the bar's or the sidebar's empty room.
+    ///   - after: just after the target, not just before it.
+    nonisolated static func order<ID: Equatable>(of tabs: [(id: ID, host: String)], dropping dropped: (id: ID, host: String),
+                                                 beside target: ID?, after: Bool = false) -> [ID] {
+        // (Dropped beside itself: it stays where it is.)
+        if target == dropped.id { return tabs.map(\.id) }
+        let rest = tabs.filter { $0.id != dropped.id }
+        var ids = rest.map(\.id)
+        if let target, let to = rest.firstIndex(where: { $0.id == target }), rest[to].host == dropped.host {
+            ids.insert(dropped.id, at: after ? to + 1 : to)
+        } else if let last = rest.lastIndex(where: { $0.host == dropped.host }) {
+            ids.insert(dropped.id, at: last + 1)
+        } else {
+            ids.append(dropped.id)
+        }
+        return ids
+    }
+
+    /// A tab was dropped in this window, beside one of its tabs or on empty room: it moves
+    /// there, from wherever it was (this window, another one, the Quick Terminal), with
+    /// everything that runs in it.
+    func drop(_ id: UUID, beside target: TabModel?, after: Bool = false) {
+        insertion = nil
+        guard let (tab, source) = app.tab(id) else { return }
+        let order = Self.order(of: tabs.map { ($0.id, $0.host.id) }, dropping: (tab.id, tab.host.id), beside: target?.id, after: after)
+        if source !== self {
+            source.remove(tab)
+            tab.onEmpty = { [weak self, weak tab] in
+                if let self, let tab { self.remove(tab) }
+            }
+            isEmpty = false
+        }
+        let all = tabs.filter { $0 != tab } + [tab]
+        tabs = order.compactMap { id in all.first { $0.id == id } }
+        selectedTab = tab
     }
 
     private func remove(_ tab: TabModel) {
         guard let i = tabs.firstIndex(of: tab) else { return }
         tabs.remove(at: i)
+        if renaming?.tab == tab { renaming = nil }
+        if pickingIcon?.tab == tab { pickingIcon = nil }
         if selectedTab == tab { selectedTab = tabs.isEmpty ? nil : tabs[min(i, tabs.count - 1)] }
         if tabs.isEmpty { isEmpty = true }
     }
@@ -465,6 +715,14 @@ final class AppModel {
     }
 
     /// Every tab there is: the windows' and the Quick Terminal's.
+    /// A tab by its id, and the window (or the Quick Terminal) it is in.
+    func tab(_ id: UUID) -> (TabModel, WindowState)? {
+        for state in windows + [quick?.state].compactMap({ $0 }) {
+            if let tab = state.tabs.first(where: { $0.id == id }) { return (tab, state) }
+        }
+        return nil
+    }
+
     private var allTabs: [TabModel] {
         (windows + [quick?.state].compactMap { $0 }).flatMap(\.tabs)
     }

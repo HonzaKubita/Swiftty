@@ -26,6 +26,8 @@ struct SwifttyApp: App {
         }
         .defaultSize(width: 1080, height: 720)
         .restorationBehavior(.disabled)
+        // No toolbar: the tabs are in a bar of the window's own (`WindowBar`), up to its top edge.
+        .windowStyle(.hiddenTitleBar)
         .commands {
             SwifttyCommands(model: model)
         }
@@ -142,6 +144,7 @@ struct SwifttyCommands: Commands {
         CommandGroup(replacing: .help) { HelpCommands() }
         CommandMenu("Shell") { ShellCommands(model: model) }
         CommandMenu("Tabs") { TabCommands(model: model) }
+        CommandMenu("Panes") { PaneCommands(model: model) }
     }
 }
 
@@ -184,7 +187,7 @@ private struct CloseCommands: View {
         // ⌘W closes what is in front: in a window with tabs, what is open over the tab and
         // then the tab (asking when that would lose something); else the window that has
         // the keyboard (Settings, About). Under a sheet it does nothing.
-        Button(closesTab ? "Close Tab" : "Close") {
+        Button(closesPane ? "Close Pane" : closesTab ? "Close Tab" : "Close") {
             switch model.closeTarget {
             case .front(let state): state.closeFront()
             case .keyWindow: closeKeyWindow()
@@ -204,6 +207,11 @@ private struct CloseCommands: View {
         }
         .keyboardShortcut("w", modifiers: [.command, .shift])
         .disabled(isBlocked)
+    }
+
+    /// The tab in front has several panes: ⌘W closes the one with the keyboard.
+    private var closesPane: Bool {
+        if case .front(let state) = model.closeTarget { (state.selectedTab?.panes.count ?? 0) > 1 } else { false }
     }
 
     private var closesTab: Bool {
@@ -249,6 +257,9 @@ private struct ShellCommands: View {
         Button("Show All of the Last Output") { if let pane { pane.viewing = pane.lastFinished } }
             .keyboardShortcut("o", modifiers: [.command, .shift])
             .disabled(shown?.lastFinished?.output.isEmpty != false)
+        Button("Find in the Last Output…") { if let pane, let block = pane.lastFinished { pane.find(in: block) } }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .disabled(shown?.lastFinished?.output.isEmpty != false)
         Divider()
         Button("Stop Program") { pane?.stop(.terminate) }
             .keyboardShortcut(".")
@@ -275,10 +286,61 @@ private struct TabCommands: View {
             .keyboardShortcut("[", modifiers: [.command, .shift])
             .disabled(!hasTarget)
         Divider()
+        Button("Rename Tab…") { model.commandTarget?.renameSelectedTab() }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(!hasTarget)
+        Button("Choose Tab Icon…") { model.commandTarget?.chooseIconOfSelectedTab() }
+            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(!hasTarget)
+        Toggle("Show Tab Bar", isOn: Bindable(model.settings).showTabBar)
+        Divider()
         ForEach(1..<10) { i in
             Button("Tab \(i)") { model.commandTarget?.selectTab(index: i - 1) }
                 .keyboardShortcut(KeyEquivalent(Character("\(i)")), modifiers: .command)
                 .disabled(!hasTarget)
+        }
+    }
+}
+
+/// A tab's panes: splitting the one that has the keyboard, going from one to the next, and
+/// moving the divider between them.
+private struct PaneCommands: View {
+    let model: AppModel
+
+    /// The selected tab of the window the commands act on, as it is when asked.
+    private var tab: TabModel? { model.commandTarget?.selectedTab }
+
+    private static let directions: [(name: String, above: String, direction: SplitDirection, key: KeyEquivalent)] = [
+        ("Left", "on the Left", .left, .leftArrow), ("Right", "on the Right", .right, .rightArrow),
+        ("Up", "Above", .up, .upArrow), ("Down", "Below", .down, .downArrow),
+    ]
+
+    var body: some View {
+        let shown = model.commandTarget?.selectedTab
+        let isSplit = (shown?.panes.count ?? 0) > 1
+        Button("Split Right") { tab?.split(.right) }
+            .keyboardShortcut("d")
+            .disabled(shown == nil)
+        Button("Split Down") { tab?.split(.down) }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(shown == nil)
+        Button("Split Left") { tab?.split(.left) }
+            .keyboardShortcut("d", modifiers: [.command, .option])
+            .disabled(shown == nil)
+        Button("Split Up") { tab?.split(.up) }
+            .keyboardShortcut("d", modifiers: [.command, .option, .shift])
+            .disabled(shown == nil)
+        Divider()
+        ForEach(Self.directions, id: \.name) { item in
+            Button("Select the Pane \(item.above)") { tab?.focus(item.direction) }
+                .keyboardShortcut(item.key, modifiers: [.command, .option])
+                .disabled(!isSplit)
+        }
+        Divider()
+        ForEach(Self.directions, id: \.name) { item in
+            Button("Move the Divider \(item.name)") { tab?.moveDivider(item.direction) }
+                .keyboardShortcut(item.key, modifiers: [.command, .control])
+                .disabled(!isSplit)
         }
     }
 }

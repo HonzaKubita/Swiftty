@@ -153,6 +153,14 @@ final class PaneModel {
 
     /// Called once when the tab should close (`exit`, or the ssh it was opened for ended).
     @ObservationIgnored var onExit: (() -> Void)?
+    /// Called to show a file in a pane of its own beside this one (the file browser's "open beside").
+    @ObservationIgnored var onOpenBeside: ((OpenDocument) -> Void)?
+    /// The pane is there for one file (it was opened beside another pane to show it): it
+    /// goes when the file is closed.
+    @ObservationIgnored private var isForFile = false
+    /// The file such a pane is there for, until the pane can show it (a server's file is
+    /// brought over by the server's backend, which has to be reached first).
+    @ObservationIgnored private var fileToShow: OpenDocument?
 
     private(set) var status: Status = .starting {
         didSet {
@@ -160,6 +168,12 @@ final class PaneModel {
             Self.log.debug("status: \(String(describing: self.status), privacy: .public)")
             // What a line would do depends on whether the backend is there to say.
             prompt.refreshPlan()
+            // The file a pane was opened for, once its machine is reached. (Not reached, the
+            // pane says why and stays, as any tab that couldn't connect does.)
+            if status == .live, let document = fileToShow {
+                fileToShow = nil
+                if isRemote { open(document) } else { isForFile = false }
+            }
         }
     }
     private(set) var shellState: ShellState = .prompt
@@ -182,7 +196,21 @@ final class PaneModel {
     /// ⇧⌘E: the environment list is showing.
     var showingEnvironment = false
     /// The block whose whole output is open in the output viewer.
-    var viewing: CommandBlock?
+    var viewing: CommandBlock? { didSet { if viewing == nil { findsInViewing = false } } }
+    /// The output viewer opens with its find bar up ("Find in Output…").
+    private(set) var findsInViewing = false
+
+    /// Open a block's whole output in the output viewer.
+    func show(_ block: CommandBlock) {
+        viewing = block
+    }
+
+    /// Find in a block's output: the whole of it opens in the output viewer, ready to type
+    /// what to look for.
+    func find(in block: CommandBlock) {
+        viewing = block
+        findsInViewing = true
+    }
     /// The file open in the built-in editor or viewer (`edit`, `view`).
     private(set) var session: DocumentSession?
     /// The file browser, while it is open (`browse`, or a click on the folder pill).
@@ -827,7 +855,8 @@ final class PaneModel {
         submit(line, remembered: false)
     }
 
-    /// Open the file browser on a folder of the tab's machine.
+    /// Open the file browser on a folder of the tab's machine. Looking around in it leaves
+    /// the shell where it is; "Go Here" makes the folder being looked at the shell's own.
     private func browse(_ folder: String) {
         browser = FileBrowser(folder: folder, tab: FileBrowser.Tab(
             list: { [weak self] folder in
@@ -835,27 +864,49 @@ final class PaneModel {
                     .map { DirectoryEntry(name: $0.n, isDirectory: $0.d, isExecutable: $0.x) }
             },
             goTo: { [weak self] folder in
-                guard let note = await self?.backend?.ask(BackendRequest(op: "cd", path: folder))?.note else { return "The tab is gone" }
-                return note.error ? note.text : nil
-            },
-            view: { [weak self] file in
-                guard let self, let reply = await self.backend?.ask(BackendRequest(op: "open", path: file)) else { return "The tab is gone" }
-                guard reply.result == "view", let path = reply.path else { return reply.note?.text ?? "Can't open that" }
-                self.open(.viewing(path: path, shownPath: self.shell.abbreviated(path), text: reply.out, size: reply.size ?? 0))
+                guard let self, let note = await self.backend?.ask(BackendRequest(op: "cd", path: folder))?.note else { return "The tab is gone" }
+                if note.error { return note.text }
+                // Where the shell went, as one line of the tab's history.
+                self.note("browse", BlockNote(symbol: "folder", text: self.shell.abbreviated(folder)))
                 return nil
             },
-            close: { [weak self] in
-                guard let self, let browser = self.browser else { return }
-                self.browser = nil
-                // What the browsing came to, as one line of the tab's history.
-                if browser.folder != browser.start {
-                    self.note("browse", BlockNote(symbol: "folder", text: self.shell.abbreviated(browser.folder)))
+            view: { [weak self] file in
+                guard let self else { return "The tab is gone" }
+                switch await self.document(at: file) {
+                case .success(let document): self.open(document)
+                case .failure(let problem): return problem.why
                 }
+                return nil
             },
+            viewBeside: { [weak self] file in
+                guard let self else { return "The tab is gone" }
+                switch await self.document(at: file) {
+                case .success(let document): self.onOpenBeside?(document)
+                case .failure(let problem): return problem.why
+                }
+                return nil
+            },
+            close: { [weak self] in self?.browser = nil },
             home: context.home, isRemote: isRemote, machineName: isRemote ? hostName : "This Mac"))
     }
 
-    /// Open a file in the editor or the viewer, over the pane.
+    /// A file of the tab's machine, as the viewer shows it; or why it can't be shown.
+    private func document(at file: String) async -> Result<OpenDocument, CopyFailure> {
+        guard let reply = await backend?.ask(BackendRequest(op: "open", path: file)) else { return .failure(CopyFailure(why: "The tab is gone")) }
+        guard reply.result == "view", let path = reply.path else { return .failure(CopyFailure(why: reply.note?.text ?? "Can't open that")) }
+        return .success(.viewing(path: path, shownPath: shell.abbreviated(path), text: reply.out, size: reply.size ?? 0))
+    }
+
+    /// Be a pane for one file: show it, and go when it is closed. (Asked of a pane that
+    /// was just made, beside the one whose file browser the file was chosen in.)
+    func show(_ document: OpenDocument) {
+        isForFile = true
+        // This Mac's files are read where they are. A server's are brought over by its
+        // backend: the file waits until the pane has reached it.
+        if destination == nil { open(document) } else { fileToShow = document }
+    }
+
+    /// Open a file in the editor or the viewer, in the pane's place.
     private func open(_ document: OpenDocument) {
         session = DocumentSession(document, tab: DocumentSession.Tab(
             write: { [weak self] text, path in
@@ -867,7 +918,15 @@ final class PaneModel {
                 return try await self.localFile(for: document, progress: progress)
             },
             discardCopy: { [weak self] in self?.discardCopy(of: $0) },
-            close: { [weak self] in self?.session = nil },
+            close: { [weak self] in
+                guard let self else { return }
+                self.session = nil
+                // A pane that was there for the file is done.
+                if self.isForFile, let onExit = self.onExit {
+                    self.onExit = nil
+                    onExit()
+                }
+            },
             isRemote: isRemote, machineName: machineName))
     }
 
