@@ -1,70 +1,87 @@
 import Foundation
+import os
 
-/// Commands the user ran: the shell's history file plus what was run in Swiftty.
+/// The command histories of the machines, one each, so what was run on one host is never
+/// suggested on another. Each is kept in a file of its own in `folder`.
+@MainActor
+final class CommandHistories {
+    static let shared = CommandHistories(folder: standardFolder)
+
+    /// ~/Library/Application Support/Swiftty/History
+    static let standardFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Swiftty/History", isDirectory: true)
+
+    let folder: URL
+    private var byMachine: [String: CommandHistory] = [:]
+
+    init(folder: URL) { self.folder = folder }
+
+    /// The history of a machine, by its id (`HostModel.localId`, or "ssh:" and its destination).
+    func of(machine id: String) -> CommandHistory {
+        if let history = byMachine[id] { return history }
+        let history = CommandHistory(file: file(for: id))
+        byMachine[id] = history
+        return history
+    }
+
+    /// The machine's file: its id, with what a file name can't hold escaped.
+    func file(for id: String) -> URL {
+        let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.@"))
+        let name = id.addingPercentEncoding(withAllowedCharacters: safe) ?? id
+        return folder.appendingPathComponent(name + ".json")
+    }
+}
+
+/// The commands run in Swiftty on one machine, saved to its file after each one.
 @MainActor
 final class CommandHistory {
-    static let shared = CommandHistory()
-
     private(set) var entries: [String] = []   // oldest first, unique
+    private let file: URL?
+    /// The most commands kept; the oldest go first.
+    let limit: Int
 
-    init(loadShellHistory: Bool = true) {
-        if loadShellHistory { Task { await load() } }
-    }
+    /// Writes happen one after another, off the main thread, in the order they were asked for.
+    private nonisolated static let writer = DispatchQueue(label: "Swiftty.history", qos: .utility)
+    private nonisolated static let log = Logger.swiftty("history")
 
-    private func load() async {
-        let lines = await Task.detached { Self.readShellHistory() }.value
-        var seen = Set(entries)
-        var older: [String] = []
-        for line in lines.reversed() where seen.insert(line).inserted { older.append(line) }
-        entries = older.reversed() + entries
-    }
-
-    private nonisolated static func readShellHistory() -> [String] {
-        let home = NSHomeDirectory()
-        let env = ProcessInfo.processInfo.environment
-        let candidates = [env["HISTFILE"], (env["ZDOTDIR"] ?? home) + "/.zsh_history", home + "/.bash_history"]
-        // zsh's history when there is one (it is where a Mac's commands have gone so far), else bash's.
-        guard let data = candidates.lazy.compactMap({ $0 }).compactMap({ FileManager.default.contents(atPath: $0) }).first
-        else { return [] }
-        return parse(data)
-    }
-
-    /// Parse a zsh (plain or extended) or bash history file.
-    nonisolated static func parse(_ data: Data) -> [String] {
-        // zsh "metafies" bytes ≥ 0x83; undo it before decoding.
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(data.count)
-        var meta = false
-        for b in data {
-            if meta { bytes.append(b ^ 32); meta = false } else if b == 0x83 { meta = true } else { bytes.append(b) }
+    /// - Parameters:
+    ///   - file: where the history is read from and saved to; nil keeps it in memory.
+    ///   - limit: the most commands kept.
+    init(file: URL? = nil, limit: Int = 5000) {
+        self.file = file
+        self.limit = limit
+        guard let file else { return }
+        do {
+            entries = try JSONDecoder().decode([String].self, from: Data(contentsOf: file))
+        } catch CocoaError.fileReadNoSuchFile {
+            // A machine nothing was run on yet.
+        } catch {
+            Self.log.error("Couldn't read the history in \(file.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
-        var out: [String] = []
-        var current = ""
-        for raw in String(decoding: bytes, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false) {
-            var line = String(raw)
-            if current.isEmpty {
-                // zsh extended history: ": 1700000000:0;command". bash timestamps: "#1700000000".
-                if line.hasPrefix(": "), let semi = line.firstIndex(of: ";") {
-                    line = String(line[line.index(after: semi)...])
-                } else if line.hasPrefix("#"), line.dropFirst().allSatisfy(\.isNumber), line.count > 1 {
-                    continue
-                }
-            }
-            if line.hasSuffix("\\") {
-                current += line.dropLast() + "\n"
-                continue
-            }
-            current += line
-            if !current.isEmpty { out.append(current) }
-            current = ""
-        }
-        return out
     }
 
     func add(_ command: String) {
         entries.removeAll { $0 == command }
         entries.append(command)
+        if entries.count > limit { entries.removeFirst(entries.count - limit) }
+        save()
     }
+
+    private func save() {
+        guard let file else { return }
+        let entries = entries
+        Self.writer.async {
+            do {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(entries).write(to: file, options: .atomic)
+            } catch {
+                Self.log.error("Couldn't save the history to \(file.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    /// Waits for what was asked to be saved to be on disk (for tests).
+    nonisolated static func finishSaving() { writer.sync {} }
 
     /// The newest command that starts with `prefix`.
     func suggestion(for prefix: String) -> String? {

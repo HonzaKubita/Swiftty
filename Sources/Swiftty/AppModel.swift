@@ -591,7 +591,7 @@ final class WindowState {
     }
 }
 
-/// Everything the app shares between windows: the hosts, history, settings, the open
+/// Everything the app shares between windows: the hosts, settings, the open
 /// windows and which of them the menu's commands act on.
 @MainActor
 @Observable
@@ -605,7 +605,6 @@ final class AppModel {
     /// What the ssh config names that is not on Swiftty's list: what Add Host offers.
     private(set) var unlistedHosts: [SSHConfig.Entry] = []
     let local: HostModel
-    let history = CommandHistory.shared
     let settings: AppSettings
 
     /// The normal windows that are open, in the order they opened.

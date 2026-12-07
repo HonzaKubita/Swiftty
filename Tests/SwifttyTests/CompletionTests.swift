@@ -68,6 +68,42 @@ private func complete(_ text: String, on tab: PluginTab? = nil) async throws -> 
     return await engine.completions(text: text, caret: (text as NSString).length, shell: tab.snapshot, host: host).items
 }
 
+@MainActor @Suite struct CommandHistoryTests {
+    private let folder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("SwifttyHistory-" + UUID().uuidString, isDirectory: true)
+
+    @Test func eachMachineHasItsOwn() {
+        let histories = CommandHistories(folder: folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let here = histories.of(machine: HostModel.localId)
+        let there = histories.of(machine: "ssh:me@server")
+        here.add("make deploy")
+        #expect(histories.of(machine: HostModel.localId) === here)
+        #expect(here.suggestion(for: "make") == "make deploy")
+        #expect(there.entries.isEmpty && there.suggestion(for: "make") == nil)
+        #expect(histories.file(for: "ssh:me@server").lastPathComponent == "ssh%3Ame@server.json")
+    }
+
+    @Test func comesBackAfterARelaunch() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = CommandHistories(folder: folder)
+        first.of(machine: "ssh:a").add("ls")
+        first.of(machine: "ssh:a").add("echo a\nb")
+        first.of(machine: "ssh:b").add("top")
+        CommandHistory.finishSaving()
+        let again = CommandHistories(folder: folder)
+        #expect(again.of(machine: "ssh:a").entries == ["ls", "echo a\nb"])
+        #expect(again.of(machine: "ssh:b").entries == ["top"])
+        #expect(again.of(machine: HostModel.localId).entries.isEmpty)
+    }
+
+    @Test func keepsOnlyTheNewest() {
+        let history = CommandHistory(limit: 3)
+        for n in 0...3 { history.add("echo \(n)") }
+        #expect(history.entries == ["echo 1", "echo 2", "echo 3"])
+    }
+}
+
 @Suite struct CommandLineTests {
     @Test func splitsWords() {
         let line = CommandLine.parse("git checkout ma", caret: 15)
@@ -230,13 +266,6 @@ private func complete(_ text: String, on tab: PluginTab? = nil) async throws -> 
         plugins[1].deactivate()
         tab.keepPills(of: ["core", "conda"])
         #expect(shown.last == ["~", "robot"] && !plugins[1].listens(to: .prompt))
-    }
-
-    @Test func historyFormats() {
-        let zsh = Data(": 1700000000:0;git status\n: 1700000001:0;echo a\\\nb\nls\n".utf8)
-        #expect(CommandHistory.parse(zsh) == ["git status", "echo a\nb", "ls"])
-        let bash = Data("#1700000000\ngit status\n#1700000001\nls\n".utf8)
-        #expect(CommandHistory.parse(bash) == ["git status", "ls"])
     }
 }
 

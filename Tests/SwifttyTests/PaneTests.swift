@@ -85,7 +85,7 @@ import Testing
     }
 
     private let shell = Shell()
-    private let history = CommandHistory(loadShellHistory: false)
+    private let history = CommandHistory()
 
     private func prompt() -> (PromptController, PromptTextView) {
         let controller = PromptController(history: history, tab: shell.tab)

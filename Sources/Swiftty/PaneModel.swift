@@ -347,10 +347,10 @@ final class PaneModel {
 
     /// - Parameters:
     ///   - destination: what ssh is given to reach the tab's machine; nil for this Mac.
-    ///   - history: where the commands that are run are remembered.
-    init(cwd: String? = nil, ssh destination: String? = nil, hostName: String = "", history: CommandHistory = .shared) {
+    ///   - history: where the commands that are run are remembered; the machine's own when nil.
+    init(cwd: String? = nil, ssh destination: String? = nil, hostName: String = "", history: CommandHistory? = nil) {
         startDirectory = cwd
-        self.history = history
+        self.history = history ?? CommandHistories.shared.of(machine: destination.map { "ssh:" + $0 } ?? HostModel.localId)
         self.destination = destination
         self.hostName = hostName.isEmpty ? (destination ?? "") : hostName
         remote = destination == nil ? .none : .waiting
