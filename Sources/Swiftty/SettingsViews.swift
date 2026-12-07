@@ -5,7 +5,7 @@ import SwiftUI
 /// Swiftty → Settings… (⌘,).
 struct SettingsView: View {
     enum Pane: Hashable {
-        case general, quickTerminal, plugins, hosts
+        case general, quickTerminal, shortcuts, plugins, hosts
     }
 
     @State private var pane = Pane.general
@@ -14,6 +14,7 @@ struct SettingsView: View {
         TabView(selection: $pane) {
             Tab("General", systemImage: "gearshape", value: Pane.general) { GeneralSettings() }
             Tab("Quick Terminal", systemImage: "rectangle.inset.filled.on.rectangle", value: Pane.quickTerminal) { QuickTerminalSettings() }
+            Tab("Shortcuts", systemImage: "keyboard", value: Pane.shortcuts) { ShortcutsSettings() }
             Tab("Plugins", systemImage: "puzzlepiece.extension", value: Pane.plugins) { PluginsSettings() }
             Tab("Hosts", systemImage: "server.rack", value: Pane.hosts) { HostsSettings() }
         }
@@ -111,12 +112,10 @@ struct HotkeyRecorder: NSViewRepresentable {
     }
 }
 
-/// The button behind `HotkeyRecorder`. A click gives it the keyboard and starts recording;
-/// the next combination is the new hotkey. Escape, a second click, or the keyboard going
-/// elsewhere ends the recording without one.
-final class HotkeyRecorderButton: NSButton {
-    var hotkey = Hotkey.default { didSet { showTitle() } }
-    var onRecord: (Hotkey) -> Void = { _ in }
+/// A button that records a key combination: a click gives it the keyboard and starts
+/// recording, and the next key press is its subclass's to take. Escape (in the subclasses),
+/// a second click, or the keyboard going elsewhere ends the recording without one.
+class KeyRecorderButton: NSButton {
     var onRecording: (Bool) -> Void = { _ in }
 
     private(set) var isRecording = false {
@@ -138,10 +137,17 @@ final class HotkeyRecorderButton: NSButton {
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("HotkeyRecorderButton is made in code") }
+    required init?(coder: NSCoder) { fatalError("A key recorder is made in code") }
 
-    private func showTitle() {
-        title = isRecording ? "Type a shortcut…" : hotkey.display
+    /// What the button says while it isn't recording: the combination it holds.
+    var idleTitle: String { "" }
+
+    /// A key pressed while recording. True when the button did something with it (took it
+    /// as the combination, ended the recording, or refused it); false leaves it to the app.
+    func pressed(_ event: NSEvent) -> Bool { false }
+
+    func showTitle() {
+        title = isRecording ? "Type a shortcut…" : idleTitle
     }
 
     override var acceptsFirstResponder: Bool { isEnabled }
@@ -178,17 +184,24 @@ final class HotkeyRecorderButton: NSButton {
     }
 
     override func keyDown(with event: NSEvent) {
-        if isRecording, !Self.isLeftToTheApp(event) { record(event) } else { super.keyDown(with: event) }
+        if !isRecording || !pressed(event) { super.keyDown(with: event) }
     }
 
     /// ⌘-combinations come this way first, before the menu bar looks at them.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard isRecording, event.type == .keyDown, window?.firstResponder === self, !Self.isLeftToTheApp(event) else {
+        guard isRecording, event.type == .keyDown, window?.firstResponder === self, pressed(event) else {
             return super.performKeyEquivalent(with: event)
         }
-        record(event)
         return true
     }
+}
+
+/// The button behind `HotkeyRecorder`: the next combination with a modifier is the new hotkey.
+final class HotkeyRecorderButton: KeyRecorderButton {
+    var hotkey = Hotkey.default { didSet { showTitle() } }
+    var onRecord: (Hotkey) -> Void = { _ in }
+
+    override var idleTitle: String { hotkey.display }
 
     /// ⌘W and ⌘Q are never taken as the hotkey: they go on to the menu bar, and close the
     /// window or quit as always. (A hotkey works in every app; these two are needed in all of them.)
@@ -197,16 +210,129 @@ final class HotkeyRecorderButton: NSButton {
         return modifiers == .command && ["w", "q"].contains(event.charactersIgnoringModifiers?.lowercased())
     }
 
-    private func record(_ event: NSEvent) {
+    override func pressed(_ event: NSEvent) -> Bool {
+        guard !Self.isLeftToTheApp(event) else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         if event.keyCode == UInt16(kVK_Escape), modifiers.isEmpty {
-            isRecording = false
+            endRecording()
         } else if modifiers.isEmpty {
             NSSound.beep()
         } else {
             onRecord(Hotkey(keyCode: UInt32(event.keyCode), modifiers: modifiers.rawValue))
-            isRecording = false
+            endRecording()
         }
+        return true
+    }
+}
+
+/// Click, then press the combination a menu command is to have. Delete takes the shortcut
+/// away; Escape leaves it as it is.
+struct ShortcutRecorder: NSViewRepresentable {
+    let shortcut: Shortcut?
+    /// A combination was pressed (nil: Delete, for none). The caller decides whether it is taken.
+    let onRecord: (Shortcut?) -> Void
+
+    func makeNSView(context: Context) -> ShortcutRecorderButton { ShortcutRecorderButton() }
+
+    func updateNSView(_ button: ShortcutRecorderButton, context: Context) {
+        button.shortcut = shortcut
+        button.onRecord = onRecord
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView button: ShortcutRecorderButton, context: Context) -> CGSize? {
+        let fitting = button.fittingSize
+        return CGSize(width: max(110, fitting.width), height: fitting.height)
+    }
+}
+
+/// The button behind `ShortcutRecorder`. While it records, every key is its own: also the
+/// ones that are menu commands now (which is how a command is given another's shortcut).
+final class ShortcutRecorderButton: KeyRecorderButton {
+    var shortcut: Shortcut? { didSet { showTitle() } }
+    var onRecord: (Shortcut?) -> Void = { _ in }
+
+    override var idleTitle: String { shortcut?.display ?? "None" }
+
+    override func pressed(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection(Shortcut.modifierMask)
+        if modifiers.isEmpty, event.keyCode == UInt16(kVK_Escape) {
+            endRecording()
+        } else if modifiers.isEmpty, event.keyCode == UInt16(kVK_Delete) {
+            endRecording()
+            onRecord(nil)
+        } else if let pressed = Shortcut(event: event) {
+            endRecording()
+            onRecord(pressed)
+        } else {
+            NSSound.beep()
+        }
+        return true
+    }
+}
+
+/// Settings › Shortcuts: the menu commands and the keys that choose them.
+struct ShortcutsSettings: View {
+    @Environment(AppModel.self) private var app
+    /// What the last change did besides what was asked, or why it wasn't made.
+    @State private var said: String?
+
+    var body: some View {
+        // (The line under the list is below it, not over it: the list scrolls in a room of its own.)
+        VStack(spacing: 0) {
+            list.frame(height: 420)
+            HStack(alignment: .firstTextBaseline) {
+                Text(said ?? "Click a shortcut and press the keys for it. Delete takes a shortcut away, Escape leaves it as it is.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Restore Defaults") {
+                    app.settings.shortcuts.resetAll()
+                    said = nil
+                }
+                .disabled(!app.settings.shortcuts.isChanged)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+        }
+    }
+
+    private var list: some View {
+        let bindings = app.settings.shortcuts
+        return Form {
+            ForEach(MenuCommand.groups, id: \.title) { group in
+                Section(group.title) {
+                    ForEach(group.commands) { command in
+                        LabeledContent(command.title) {
+                            HStack(spacing: 6) {
+                                if bindings.isChanged(command) {
+                                    Button("Reset", systemImage: "arrow.uturn.backward") { reset(command) }
+                                        .labelStyle(.iconOnly)
+                                        .buttonStyle(.borderless)
+                                        .help("Back to \(command.standard?.display ?? "no shortcut")")
+                                }
+                                ShortcutRecorder(shortcut: bindings.shortcut(for: command)) { record($0, for: command) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func record(_ shortcut: Shortcut?, for command: MenuCommand) {
+        if let shortcut, let problem = ShortcutBindings.problem(with: shortcut) {
+            said = problem + " “\(command.title)” keeps its shortcut."
+            return
+        }
+        let loser = app.settings.shortcuts.set(shortcut, for: command)
+        said = loser.map { "\(shortcut?.display ?? "") was “\($0.title)”, which has no shortcut now." }
+    }
+
+    private func reset(_ command: MenuCommand) {
+        let loser = app.settings.shortcuts.reset(command)
+        said = loser.map { "\(command.standard?.display ?? "") was “\($0.title)”, which has no shortcut now." }
     }
 }
 

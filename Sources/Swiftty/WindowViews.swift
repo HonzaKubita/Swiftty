@@ -160,7 +160,7 @@ struct TabStrip: View {
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .circle)
-            .help("New Tab (⌘T)")
+            .help("New Tab" + AppSettings.shared.hint(.newTab))
         }
         .frame(height: height)
     }
@@ -221,7 +221,7 @@ struct TabChip: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
                     .background(.quaternary.opacity(0.5), in: .circle)
-                    .help("Close Tab (⌘W)")
+                    .help("Close Tab" + AppSettings.shared.hint(.close))
                     .transition(.opacity)
                 }
                 Spacer()
@@ -618,7 +618,7 @@ struct TabRow: View {
                 }
                 .buttonStyle(.borderless)
                 .foregroundStyle(.secondary)
-                .help("Close Tab (⌘W)")
+                .help("Close Tab" + AppSettings.shared.hint(.close))
                 .transition(.opacity)
             }
         }

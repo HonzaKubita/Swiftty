@@ -176,15 +176,16 @@ private struct NewItemCommands: View {
     var body: some View {
         let hasTarget = model.commandTarget != nil
         Button("New Window") { openWindow(id: WindowID.main, value: WindowRequest()) }
-            .keyboardShortcut("n")
+            .shortcut(.newWindow, in: model.settings)
         Button("New Tab") { model.commandTarget?.newTab() }
-            .keyboardShortcut("t")
+            .shortcut(.newTab, in: model.settings)
             .disabled(!hasTarget)
         Button("New Tab on…") { model.commandTarget?.pickingHost.toggle() }
-            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .shortcut(.newTabOn, in: model.settings)
             .disabled(!hasTarget)
         Divider()
         Button("Show Quick Terminal") { model.quick?.toggle() }
+            .shortcut(.quickTerminal, in: model.settings)
             .disabled(!model.settings.quickTerminalEnabled)
     }
 }
@@ -203,7 +204,7 @@ private struct CloseCommands: View {
             case .nothing: break
             }
         }
-        .keyboardShortcut("w")
+        .shortcut(.close, in: model.settings)
         .disabled(isBlocked)
         Button("Close Window") {
             switch model.closeTarget {
@@ -214,7 +215,7 @@ private struct CloseCommands: View {
             case .nothing: break
             }
         }
-        .keyboardShortcut("w", modifiers: [.command, .shift])
+        .shortcut(.closeWindow, in: model.settings)
         .disabled(isBlocked)
     }
 
@@ -256,32 +257,33 @@ private struct ShellCommands: View {
         let state = model.commandTarget
         let shown = state?.selectedTab?.pane
         Button("Run in \(shown?.context.shellName ?? "zsh")") { pane?.submitPrompt(inShell: true) }
-            .keyboardShortcut(.return, modifiers: .command)
+            .shortcut(.runInShell, in: model.settings)
             .disabled(shown?.shellState != .prompt)
         Button("Show Variables") { pane?.showingEnvironment.toggle() }
-            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .shortcut(.showVariables, in: model.settings)
             .disabled(shown == nil)
         Button("Startup File…") { model.commandTarget?.showStartupFile() }
+            .shortcut(.startupFile, in: model.settings)
             .disabled(shown == nil || state?.isQuickTerminal == true)
         Button("Show All of the Last Output") { if let pane { pane.viewing = pane.lastFinished } }
-            .keyboardShortcut("o", modifiers: [.command, .shift])
+            .shortcut(.showLastOutput, in: model.settings)
             .disabled(shown?.lastFinished?.output.isEmpty != false)
         Button("Find in the Last Output…") { if let pane, let block = pane.lastFinished { pane.find(in: block) } }
-            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .shortcut(.findInLastOutput, in: model.settings)
             .disabled(shown?.lastFinished?.output.isEmpty != false)
         Divider()
         Button("Minimise Program") { pane?.minimise() }
-            .keyboardShortcut("m", modifiers: [.command, .shift])
+            .shortcut(.minimise, in: model.settings)
             .disabled(shown?.canMinimise != true)
         Button("Stop Program") { pane?.stop(.terminate) }
-            .keyboardShortcut(".")
+            .shortcut(.stop, in: model.settings)
             .disabled(shown?.shellState != .running)
         Button("Kill Program") { pane?.stop(.kill) }
-            .keyboardShortcut(".", modifiers: [.command, .option])
+            .shortcut(.kill, in: model.settings)
             .disabled(shown?.shellState != .running)
         Divider()
         Button("Clear") { pane?.clearScreen() }
-            .keyboardShortcut("k")
+            .shortcut(.clear, in: model.settings)
             .disabled(shown == nil)
     }
 }
@@ -292,17 +294,17 @@ private struct TabCommands: View {
     var body: some View {
         let hasTarget = model.commandTarget != nil
         Button("Show Next Tab") { model.commandTarget?.selectTab(offset: 1) }
-            .keyboardShortcut("]", modifiers: [.command, .shift])
+            .shortcut(.nextTab, in: model.settings)
             .disabled(!hasTarget)
         Button("Show Previous Tab") { model.commandTarget?.selectTab(offset: -1) }
-            .keyboardShortcut("[", modifiers: [.command, .shift])
+            .shortcut(.previousTab, in: model.settings)
             .disabled(!hasTarget)
         Divider()
         Button("Rename Tab…") { model.commandTarget?.renameSelectedTab() }
-            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .shortcut(.renameTab, in: model.settings)
             .disabled(!hasTarget)
         Button("Choose Tab Icon…") { model.commandTarget?.chooseIconOfSelectedTab() }
-            .keyboardShortcut("i", modifiers: [.command, .shift])
+            .shortcut(.tabIcon, in: model.settings)
             .disabled(!hasTarget)
         Toggle("Show Tab Bar", isOn: Bindable(model.settings).showTabBar)
         Divider()
@@ -322,36 +324,36 @@ private struct PaneCommands: View {
     /// The selected tab of the window the commands act on, as it is when asked.
     private var tab: TabModel? { model.commandTarget?.selectedTab }
 
-    private static let directions: [(name: String, above: String, direction: SplitDirection, key: KeyEquivalent)] = [
-        ("Left", "on the Left", .left, .leftArrow), ("Right", "on the Right", .right, .rightArrow),
-        ("Up", "Above", .up, .upArrow), ("Down", "Below", .down, .downArrow),
+    private static let directions: [(name: String, above: String, direction: SplitDirection, select: MenuCommand, move: MenuCommand)] = [
+        ("Left", "on the Left", .left, .paneLeft, .dividerLeft), ("Right", "on the Right", .right, .paneRight, .dividerRight),
+        ("Up", "Above", .up, .paneUp, .dividerUp), ("Down", "Below", .down, .paneDown, .dividerDown),
     ]
 
     var body: some View {
         let shown = model.commandTarget?.selectedTab
         let isSplit = (shown?.panes.count ?? 0) > 1
         Button("Split Right") { tab?.split(.right) }
-            .keyboardShortcut("d")
+            .shortcut(.splitRight, in: model.settings)
             .disabled(shown == nil)
         Button("Split Down") { tab?.split(.down) }
-            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .shortcut(.splitDown, in: model.settings)
             .disabled(shown == nil)
         Button("Split Left") { tab?.split(.left) }
-            .keyboardShortcut("d", modifiers: [.command, .option])
+            .shortcut(.splitLeft, in: model.settings)
             .disabled(shown == nil)
         Button("Split Up") { tab?.split(.up) }
-            .keyboardShortcut("d", modifiers: [.command, .option, .shift])
+            .shortcut(.splitUp, in: model.settings)
             .disabled(shown == nil)
         Divider()
         ForEach(Self.directions, id: \.name) { item in
             Button("Select the Pane \(item.above)") { tab?.focus(item.direction) }
-                .keyboardShortcut(item.key, modifiers: [.command, .option])
+                .shortcut(item.select, in: model.settings)
                 .disabled(!isSplit)
         }
         Divider()
         ForEach(Self.directions, id: \.name) { item in
             Button("Move the Divider \(item.name)") { tab?.moveDivider(item.direction) }
-                .keyboardShortcut(item.key, modifiers: [.command, .control])
+                .shortcut(item.move, in: model.settings)
                 .disabled(!isSplit)
         }
     }

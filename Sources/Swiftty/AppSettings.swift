@@ -127,6 +127,9 @@ final class AppSettings {
     /// The version whose release notes the person has been shown (nil before the first launch is over).
     var notesSeenFor: String? { didSet { storage.set(notesSeenFor, forKey: "notesSeenFor") } }
 
+    /// The menu commands' shortcuts, as the person changed them (Settings › Shortcuts).
+    var shortcuts: ShortcutBindings { didSet { storage.set(shortcuts.saved, forKey: "shortcuts") } }
+
     /// Swiftty's own list of hosts: the ssh config names of the machines the menus offer.
     var hostList: [String] {
         didSet {
@@ -153,6 +156,7 @@ final class AppSettings {
         // Someone who used Swiftty before it had release notes has seen none of them.
         notesSeenFor = storage.object(forKey: "notesSeenFor") as? String ?? (onboarded ? "" : nil)
         hotkey = (storage.object(forKey: "hotkey") as? Data).flatMap { try? JSONDecoder().decode(Hotkey.self, from: $0) } ?? .default
+        shortcuts = ShortcutBindings(saved: storage.object(forKey: "shortcuts") as? Data)
         let saved = HostListStore(storage: storage).load()
         hostList = saved.hosts
         hostListProblem = saved.problem

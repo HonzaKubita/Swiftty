@@ -127,6 +127,8 @@ Swiftty keeps itself up to date: it checks for new versions automatically and in
 
 ### Shortcuts
 
+These are the shortcuts Swiftty comes with. The ones that are menu commands can be changed in **Settings › Shortcuts**: click one and press the keys for it.
+
 | Shortcut | Action |
 | --- | --- |
 | <kbd>Return</kbd> | Run the line |

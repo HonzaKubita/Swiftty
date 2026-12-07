@@ -754,6 +754,9 @@ struct PromptHint: View {
         return " · \(plan.choice + 1) of \(choices.count), ⌥⇥ next"
     }
 
+    /// The keys of Shell › Run in the person's shell, when it has any.
+    private var runInShell: String? { AppSettings.shared.shortcuts.shortcut(for: .runInShell)?.display }
+
     private var content: (symbol: String, text: String, tint: Color)? {
         if pane.status == .starting { return ("hourglass", "Reading your environment…", .secondary) }
         let shell = pane.context.shellName
@@ -775,7 +778,7 @@ struct PromptHint: View {
         case "shell":
             return ("terminal", "Runs in \(shell): \(plan.message ?? "")", .purple)
         case "notFound":
-            return ("xmark.circle.fill", (plan.message ?? "Can't run this") + " · ⌘↩ tries \(shell)", .red)
+            return ("xmark.circle.fill", (plan.message ?? "Can't run this") + (runInShell.map { " · \($0) tries \(shell)" } ?? ""), .red)
         case "incomplete":
             return ("ellipsis.circle", plan.message ?? "Unfinished", .orange)
         default:
@@ -796,7 +799,7 @@ struct PromptHint: View {
                 .animation(.snappy(duration: 0.15), value: content.text)
                 .help(plan.offersProgram
                       ? "Return connects to the host in a tab of Swiftty's own. ⇧Return runs the ssh program in this tab."
-                      : "Return runs the line this way. ⌘Return runs it in \(pane.context.shellName).")
+                      : "Return runs the line this way." + (runInShell.map { " \($0) runs it in \(pane.context.shellName)." } ?? ""))
         }
     }
 }
@@ -887,12 +890,12 @@ struct RunningRow: View {
                 Label("Minimise", systemImage: "arrow.down.right.and.arrow.up.left")
             }
             .disabled(!pane.canMinimise)
-            .help("Keep the program running as a chip above the prompt (⇧⌘M)")
+            .help("Keep the program running as a chip above the prompt" + AppSettings.shared.hint(.minimise))
             // From outside the program: it works even when the program ignores ⌃C.
             Button { pane.stop(.terminate) } label: {
                 Label("Stop", systemImage: "stop.fill")
             }
-            .help("Ask the program to end (⌘.)")
+            .help("Ask the program to end" + AppSettings.shared.hint(.stop))
             Button { pane.stop(.kill) } label: {
                 Label {
                     Text("Kill")
@@ -900,7 +903,7 @@ struct RunningRow: View {
                     Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
                 }
             }
-            .help("End the program at once, without letting it clean up (⌥⌘.)")
+            .help("End the program at once, without letting it clean up" + AppSettings.shared.hint(.kill))
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.capsule)
