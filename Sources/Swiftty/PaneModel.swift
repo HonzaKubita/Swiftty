@@ -567,9 +567,14 @@ final class PaneModel {
     private func connected(code: Int32) {
         guard let destination else { return }
         guard code == 0 else {
-            // What ssh said stays in its block; the tab is this Mac's until it is closed.
+            // What ssh said stays in its block. Local Network privacy only shows as "No
+            // route to host" there, so the system is asked whether that was it.
             remote = .none
-            status = .live
+            let hostName = hostName
+            Task { [weak self] in
+                let denied = await LocalNetwork.isDenied(toward: destination)
+                self?.cannotReach(denied ? LocalNetwork.advice(for: hostName) : "Couldn't connect to \(hostName).")
+            }
             return
         }
         machine = SSH.machine(in: detectOutput)
@@ -661,6 +666,17 @@ final class PaneModel {
         default:
             break
         }
+    }
+
+    /// The tab couldn't get to its machine, or lost the ssh that was its machine's shell.
+    /// It stays that machine's tab: it says why in place of the prompt and runs nothing
+    /// more, here or there. (This Mac's backend, which ran the ssh, is let go.)
+    private func cannotReach(_ why: String) {
+        guard backend != nil else { return } // the tab closed meanwhile
+        remote = .none
+        backend?.close()
+        backend = nil
+        status = .failed(why)
     }
 
     /// Fall back to the machine's own shell: plain ssh, running in this Mac's tab.
@@ -773,9 +789,12 @@ final class PaneModel {
             if message.result == "started" {
                 self.began(CommandRecord(command: shown, startedAt: Date()))
             } else {
-                self.remote = .none
-                self.status = .live
                 self.note(shown, BlockNote(message.note ?? BackendNote(kind: "error", text: "Couldn't start ssh", error: true)))
+                if self.remote == .none {
+                    self.status = .live // `ssh host` typed in a tab of this Mac's
+                } else {
+                    self.cannotReach("Couldn't connect to \(self.hostName).")
+                }
             }
         }
     }
@@ -870,11 +889,14 @@ final class PaneModel {
         case .detecting:
             connected(code: code)
         case .plainSSH:
-            remote = .none
-            // A tab that was the other machine's shell goes with it, unless it failed.
+            // A tab that was the other machine's shell goes with it. When ssh failed, it
+            // stays to show why.
             if code == 0, let onExit {
+                remote = .none
                 self.onExit = nil
                 onExit()
+            } else {
+                cannotReach("The connection to \(hostName) ended.")
             }
         default:
             atPrompt()

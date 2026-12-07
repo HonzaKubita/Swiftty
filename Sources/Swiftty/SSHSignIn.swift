@@ -122,7 +122,12 @@ struct PasswordSignIn: Sendable {
         case .exited(status: 0, _):
             return
         case .exited(_, let said):
-            throw Self.failure(from: said)
+            let failure = Self.failure(from: said)
+            // Local Network privacy shows only as "No route to host": the system is asked.
+            if case .failed = failure, await LocalNetwork.isDenied(toward: destination, ssh: ssh) {
+                throw .failed(LocalNetwork.advice(for: destination))
+            }
+            throw failure
         case .cancelled:
             throw .failed("Signing in was cancelled.")
         case .notStarted(let why):

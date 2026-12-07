@@ -92,6 +92,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>SUEnableAutomaticChecks</key><true/>
   <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>Swiftty connects over ssh to the machines you open tabs on, and some of them are on your local network.</string>
   <key>UTExportedTypeDeclarations</key>
   <array>
     <dict>

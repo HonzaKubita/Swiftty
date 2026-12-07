@@ -79,6 +79,8 @@ private final class InTheTestBundle {}
         let script = """
         #!/bin/sh
         server='\(server)'
+        # Where it connects (what `ssh -G` says) is nothing this stand-in knows.
+        [ "$1" = -G ] && exit 255
         echo "$*" >> "$server/calls"
         key=
         while [ $# -gt 2 ]; do
