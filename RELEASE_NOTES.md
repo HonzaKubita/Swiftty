@@ -5,6 +5,16 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.9.2
+
+### Changed
+
+- **⌃Tab shows the next tab, and ⌃⇧Tab the previous one.** They take the place of ⇧⌘] and ⇧⌘[, which you can give back to the two commands in Settings › Shortcuts.
+
+### Fixed
+
+- **A shortcut made with ⌃ works while a program is running.** A menu command given a shortcut such as ⌃J did nothing then: the key went to the program instead. Every other ⌃ key (⌃C, ⌃D…) still goes to the program.
+
 ## 0.9.1
 
 ### Fixed
