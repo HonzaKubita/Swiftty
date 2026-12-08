@@ -31,6 +31,9 @@ import Testing
         #expect(Shortcut("]", [.command, .shift]).keyboardShortcut == KeyboardShortcut("]", modifiers: [.command, .shift]))
         #expect(Shortcut("up", [.command, .option]).keyboardShortcut == KeyboardShortcut(.upArrow, modifiers: [.command, .option]))
         #expect(Shortcut("nonsense").keyboardShortcut == nil)
+        // The tabs are gone through with ⌃Tab, and back with ⇧ added.
+        #expect(MenuCommand.nextTab.standard?.display == "⌃⇥" && MenuCommand.previousTab.standard?.display == "⌃⇧⇥")
+        #expect(MenuCommand.previousTab.standard?.keyboardShortcut == KeyboardShortcut(.tab, modifiers: [.control, .shift]))
     }
 
     @Test func aKeyPressIsReadAsItsKeyAndModifiers() throws {
@@ -39,6 +42,8 @@ import Testing
         #expect(Shortcut(event: try press("J", code: kVK_ANSI_J, [.command, .capsLock])) == Shortcut("j"))
         #expect(Shortcut(event: try press("\r", code: kVK_Return, [.command, .option])) == Shortcut("return", [.command, .option]))
         #expect(Shortcut(event: try press("\u{F702}", code: kVK_LeftArrow, .control)) == Shortcut("left", .control))
+        // ⇧Tab types a back tab; it is the Tab key all the same.
+        #expect(Shortcut(event: try press("\u{19}", code: kVK_Tab, [.control, .shift])) == Shortcut("tab", [.control, .shift]))
         // A function key is none of the keys a menu shortcut can have here.
         #expect(Shortcut(event: try press("\u{F704}", code: kVK_F1, .command)) == nil)
     }

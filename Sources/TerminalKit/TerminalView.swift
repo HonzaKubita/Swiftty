@@ -243,10 +243,11 @@ public final class TerminalView: MTKView, MTKViewDelegate {
 
     public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
-        // Let ⌘ shortcuts reach the menu; send ctrl combos (⌃C, ⌃D…) to the program.
+        // Let ⌘ shortcuts reach the menu; send ctrl combos (⌃C, ⌃D…) to the program, except
+        // the ones a menu command has (⌃Tab for the next tab): those are the menu's.
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.control) && !flags.contains(.command) {
-            keyDown(with: event)
+            if NSApp.mainMenu?.performKeyEquivalent(with: event) != true { keyDown(with: event) }
             return true
         }
         return super.performKeyEquivalent(with: event)

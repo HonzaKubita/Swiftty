@@ -142,7 +142,7 @@ These are the shortcuts Swiftty comes with. The ones that are menu commands can 
 | <kbd>⌘</kbd> <kbd>W</kbd> | Close what is in front: an open file, then the pane, then the tab |
 | <kbd>⌘</kbd> <kbd>N</kbd> | New window |
 | <kbd>⌘</kbd> <kbd>1</kbd> … <kbd>9</kbd> | Go to tab |
-| <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>[</kbd> / <kbd>]</kbd> | Previous / next tab |
+| <kbd>⌃</kbd> <kbd>⇥</kbd> / <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>⇥</kbd> | Next / previous tab |
 | <kbd>⌘</kbd> <kbd>D</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>D</kbd> | Split the pane: another shell to the right / below |
 | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>D</kbd> / <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>D</kbd> | Split to the left / above |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>R</kbd> | Rename the tab (its right-click menu also gives it an icon) |
