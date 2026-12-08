@@ -34,6 +34,11 @@ import TerminalKit
 ///                         the buttons and texts on screen to the error output
 ///     mark NAME           write "MARK NAME" (something outside can wait for it, then take a picture)
 ///     frame X Y W H       move the front window there (screen points, counted from the bottom left)
+///     fullscreen          put the front window into full screen, or take it out, as View › Enter
+///                         Full Screen does, and write the window's number (for a picture of
+///                         it alone: `screencapture -l NUMBER`)
+///     toolbar             write what is in the front window's toolbar, whether it is in full
+///                         screen, and its frame
 ///
 /// Steps that go through the app's model instead of the keyboard:
 ///
@@ -101,6 +106,12 @@ enum DebugDriver {
         model.activeWindowState ?? model.windows.first
     }
 
+    /// The window the steps that act on a window mean: the one with the keyboard, or failing
+    /// that (the app isn't in front) the main one, or any normal window that is showing.
+    private static var frontWindow: NSWindow? {
+        NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible && !($0 is NSPanel) }
+    }
+
     private static func perform(_ step: String, model: AppModel) async {
         let word = step.prefix { $0 != " " }
         let rest = String(step.dropFirst(word.count).drop { $0 == " " })
@@ -142,7 +153,13 @@ enum DebugDriver {
             log("MARK \(rest)")
         case "frame":
             let n = rest.split(separator: " ").compactMap { Double($0) }
-            if n.count == 4 { (NSApp.keyWindow ?? NSApp.mainWindow)?.setFrame(NSRect(x: n[0], y: n[1], width: n[2], height: n[3]), display: true) }
+            if n.count == 4 { frontWindow?.setFrame(NSRect(x: n[0], y: n[1], width: n[2], height: n[3]), display: true) }
+        case "fullscreen":
+            log("FULLSCREEN window=\(frontWindow?.windowNumber ?? -1)")
+            frontWindow?.toggleFullScreen(nil)
+        case "toolbar":
+            let window = frontWindow
+            log("TOOLBAR \(window?.toolbar?.items.map(\.itemIdentifier.rawValue) ?? []) fullscreen=\(window?.styleMask.contains(.fullScreen) == true) frame=\(window?.frame ?? .zero)")
         case "waitfor":
             let waited = await wait(seconds: 30) { holds(rest, model: model) }
             log("WAITFOR \(rest) \(waited.map { "ok after \($0) ms" } ?? "TIMED OUT")")

@@ -246,8 +246,20 @@ final class WindowState {
     private var shownTab: TabModel?
     /// Set when the last tab closed: the window should close too.
     private(set) var isEmpty = false
+    /// The window is in full screen: its close, minimize and zoom buttons and the system's
+    /// toolbar are away then, and come down with the menu bar.
+    private(set) var isFullScreen = false
     /// ⌘⇧T: the "new tab on which host?" picker is showing.
     var pickingHost = false
+
+    /// The window went into full screen, or came out of it.
+    ///
+    /// Not animated: the window is laying itself out for its way in or out just then, and
+    /// an animated change of its bar on top of that is more layout passes than AppKit
+    /// allows a window, which ends the app.
+    func fullScreenChanged(to isFullScreen: Bool) {
+        if self.isFullScreen != isFullScreen { self.isFullScreen = isFullScreen }
+    }
     /// A tab's name is being edited: the keyboard is that field's until it is done.
     var editingTabName = false
     /// The tab whose name field is up, and where: the window shows a tab in its strip and in

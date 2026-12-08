@@ -36,6 +36,8 @@ private struct TerminalWindowContent: View {
     @State private var sidebar = NavigationSplitViewVisibility.all
 
     private var sidebarIsClosed: Bool { sidebar == .detailOnly }
+    /// The window's bar is there: for the tabs, or with the sidebar closed for the sidebar's button.
+    private var showsBar: Bool { app.settings.showTabBar || sidebarIsClosed }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $sidebar) {
@@ -44,12 +46,30 @@ private struct TerminalWindowContent: View {
                 // The window's buttons and the sidebar's are over the sidebar's top: the list
                 // starts below them, and the room beside them moves the window.
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    TitleBarContent {
-                        WindowBar.DragArea().frame(height: WindowBar.height)
+                    if !state.isFullScreen {
+                        TitleBarContent {
+                            WindowBar.DragArea().frame(height: WindowBar.height)
+                        }
+                    } else if showsBar {
+                        // In full screen nothing is over the sidebar's top: the list starts
+                        // there, a little off the screen's edge.
+                        Color.clear.frame(height: 8)
+                    } else {
+                        // (The sidebar's button is the window's own in full screen, at the
+                        // left end of the window's bar: without that bar, it is here.)
+                        TitleBarContent {
+                            SidebarButton(sidebar: $sidebar)
+                                .padding(.trailing, SidebarButton.inset)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                                .frame(height: WindowBar.height)
+                        }
                     }
                 }
                 // Up to the window's top edge: the row is where a title bar would be.
                 .ignoresSafeArea(.container, edges: .top)
+                // In full screen the system's toolbar is without its sidebar button: the
+                // window's own is the one there. (Said on the sidebar, whose button it is.)
+                .toolbar(removing: state.isFullScreen ? .sidebarToggle : nil)
         } detail: {
             // (In a container of its own: the bar belongs to the window, not to the tab
             // that is shown, which is another view for every tab.)
@@ -58,7 +78,7 @@ private struct TerminalWindowContent: View {
                 // sizes its items itself and keeps right clicks to itself. With the sidebar
                 // closed the bar is there even without the tabs, for the sidebar's button.
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if app.settings.showTabBar || sidebarIsClosed {
+                    if showsBar {
                         WindowBar(state: state, sidebar: $sidebar, showsTabs: app.settings.showTabBar)
                     }
                 }
@@ -69,6 +89,11 @@ private struct TerminalWindowContent: View {
         // (The system's toolbar is still there, for the one thing it holds: the split view's
         // own sidebar button. With it the title bar is as tall as the window's bar, and the
         // window's buttons are level with the tabs.)
+        // In full screen the system draws its toolbar as a band of its own over the window's
+        // top, which would cover the window's bar: there it comes down with the menu bar, and
+        // the window's bar has a sidebar button of its own (`SidebarButton`).
+        .windowToolbarFullScreenVisibility(.onHover)
+        .background { FullScreenObserver { state.fullScreenChanged(to: $0) } }
         .hostPicker(state)
         .closeConfirmation(state)
         // The window that has the keyboard is the one the menu's commands act on: said when
@@ -156,7 +181,7 @@ struct TabStrip: View {
             Button {
                 state.newTab()
             } label: {
-                Image(systemName: "plus").font(.system(size: 12, weight: .medium)).frame(width: 28, height: 28)
+                Image(systemName: "plus").font(.system(size: 12, weight: .medium)).frame(width: 28, height: 28).contentShape(.circle)
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .circle)
@@ -629,8 +654,8 @@ struct TabRow: View {
     }
 }
 
-/// The bar along the top of a window's detail: the tabs, and the sidebar's button while the
-/// sidebar is closed. It is the window's own (not the system's toolbar), so its tabs are
+/// The bar along the top of a window's detail: the tabs, and in full screen the window's own
+/// sidebar button. It is the window's own (not the system's toolbar), so its tabs are
 /// ordinary views: they take the room there is, and a right click on one is its own.
 struct WindowBar: View {
     let state: WindowState
@@ -645,21 +670,33 @@ struct WindowBar: View {
     /// The room the window's close, minimize and zoom buttons and the sidebar's button take
     /// at the bar's left end while the sidebar isn't there to be under them.
     static let windowButtons: CGFloat = 142
+    /// The room at either end of the bar.
+    static let padding: CGFloat = 12
+    /// The room between what is in the bar.
+    static let spacing: CGFloat = 8
 
     var body: some View {
         TitleBarContent {
-            HStack(spacing: 8) {
-                // The window's buttons are over the bar's left end while the sidebar isn't
-                // under them: the tabs keep clear of them, by as much as the bar reaches
-                // under them (which follows the sidebar on its way in or out).
-                Color.clear.frame(width: max(0, Self.windowButtons - leading - 12 - 8))
+            HStack(spacing: Self.spacing) {
+                if state.isFullScreen {
+                    // No window buttons in full screen, and the system's sidebar button is
+                    // away with its toolbar: the window's own is here, at the bar's left end
+                    // whether the sidebar is open or not, so it goes with the bar as the
+                    // sidebar comes and goes.
+                    SidebarButton(sidebar: $sidebar)
+                } else {
+                    // The window's buttons are over the bar's left end while the sidebar isn't
+                    // under them: the tabs keep clear of them, by as much as the bar reaches
+                    // under them (which follows the sidebar on its way in or out).
+                    Color.clear.frame(width: max(0, Self.windowButtons - leading - Self.padding - Self.spacing))
+                }
                 if showsTabs {
                     TabStrip(state: state, height: Self.height)
                 } else {
                     Spacer()
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, Self.padding)
             .frame(height: Self.height)
             .background { DragArea() }
         }
@@ -686,6 +723,31 @@ struct WindowBar: View {
     }
 }
 
+/// Shows or hides the window's sidebar: the window's own button for it, there in full screen,
+/// where the system's is away with its toolbar.
+struct SidebarButton: View {
+    @Binding var sidebar: NavigationSplitViewVisibility
+
+    private var isClosed: Bool { sidebar == .detailOnly }
+
+    /// As large as the system's own button in the toolbar, whose place it takes.
+    static let size: CGFloat = 36
+    /// How far it is from the sidebar's edge, as the system's is.
+    static let inset: CGFloat = 8
+
+    var body: some View {
+        Button {
+            withAnimation { sidebar = isClosed ? .all : .detailOnly }
+        } label: {
+            Image(systemName: "sidebar.left").font(.system(size: 15, weight: .medium)).frame(width: Self.size, height: Self.size)
+                // (The whole circle takes the click, not only the picture in it.)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .help(isClosed ? "Show Sidebar" : "Hide Sidebar")
+    }
+}
 
 /// A tab as it is dragged: which one it is. The tab itself stays in the app, and whatever it
 /// is dropped on looks it up.
@@ -867,5 +929,47 @@ struct TitleBarContent<Content: View>: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView host: Host, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite else { return nil }
         return CGSize(width: width, height: WindowBar.height)
+    }
+}
+
+/// Hears the window it is in go into full screen and come out of it. (SwiftUI has no word
+/// for that: a view in the window listens to what the window says.)
+struct FullScreenObserver: NSViewRepresentable {
+    /// Called with whether the window is in full screen: once the view is in a window, and
+    /// at every change after.
+    let onChange: (Bool) -> Void
+
+    final class Listener: NSView {
+        var onChange: ((Bool) -> Void)?
+        private var observations: [NSObjectProtocol] = []
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            observations.forEach(NotificationCenter.default.removeObserver)
+            observations = []
+            guard let newWindow else { return }
+            // (At the start of the way in and out, so the window's contents change along with it.)
+            let changes = [(NSWindow.willEnterFullScreenNotification, true), (NSWindow.willExitFullScreenNotification, false)]
+            observations = changes.map { name, isFullScreen in
+                NotificationCenter.default.addObserver(forName: name, object: newWindow, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.onChange?(isFullScreen) }
+                }
+            }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { onChange?(window.styleMask.contains(.fullScreen)) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Listener {
+        let listener = Listener()
+        listener.onChange = onChange
+        return listener
+    }
+
+    func updateNSView(_ listener: Listener, context: Context) {
+        listener.onChange = onChange
     }
 }
