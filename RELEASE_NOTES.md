@@ -5,6 +5,13 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.9.1
+
+### Fixed
+
+- **The tabs stay along the top in full screen.** They used to disappear behind an empty bar there. The window's buttons now come down with the menu bar when the pointer is at the top of the screen, the sidebar's button is at the left end of the tabs, and the sidebar's list starts at the top of the screen.
+- **The new-tab button takes a click anywhere on it.** Only the plus itself did.
+
 ## 0.9.0
 
 ### New
