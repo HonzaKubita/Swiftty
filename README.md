@@ -109,7 +109,7 @@ wrong. I would love to hear what you think, about the idea and about Swiftty:
 
 ## Requirements
 
-- macOS 27 or later on a Mac with Apple silicon.
+- macOS 26 or later on a Mac with Apple silicon.
 - No shell setup. zsh (the macOS default) is used for the lines Swiftty hands over, and bash where there is no zsh.
 - For tabs on a server: ssh access to a Linux or macOS machine, Intel or ARM. Other systems work as plain ssh.
 

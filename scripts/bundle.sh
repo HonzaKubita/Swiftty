@@ -90,7 +90,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>SUFeedURL</key><string>https://github.com/HonzaKubita/Swiftty/releases/latest/download/appcast.xml</string>
   <key>SUPublicEDKey</key><string>aC5iLXvL1aIvQsT6korJy9Y/IPqhU506CcQ4HMbRrzk=</string>
   <key>SUEnableAutomaticChecks</key><true/>
-  <key>LSMinimumSystemVersion</key><string>27.0</string>
+  <key>LSMinimumSystemVersion</key><string>26.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>Swiftty connects over ssh to the machines you open tabs on, and some of them are on your local network.</string>
   <key>UTExportedTypeDeclarations</key>
