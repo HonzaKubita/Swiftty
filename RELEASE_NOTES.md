@@ -5,6 +5,16 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.9.0
+
+### New
+
+- **Swiftty runs on macOS 26.** It needed macOS 27 before; now macOS 26 Tahoe or later will do. Thanks to Aidan Gibson for finding that it works there.
+
+### Changed
+
+- **Each host keeps its own command history.** Older commands in the completion list and the history list are the ones run on that machine, and they are kept between launches. (History used to be one list for every tab, started from this Mac's zsh or bash history, so a server suggested commands run on another machine.) Swiftty no longer reads zsh's or bash's history files.
+
 ## 0.8.0
 
 ### New
