@@ -772,6 +772,7 @@ struct PromptHint: View {
                         "browse": "Browse the folder's files"]
             // (For `ssh host` the other meaning is the ssh program, which has a key of its own.)
             if plan.offersProgram { return ("swift", "Opens a tab on the host · ⇧↩ runs ssh here", .secondary) }
+            if plan.name == "exit", let message = plan.message { return ("swift", message, .secondary) }
             return ("swift", (what[plan.name ?? ""] ?? "Swiftty's own \(plan.name ?? "command")") + others, .secondary)
         case "assign":
             return ("equal.circle", "Sets " + (plan.names ?? []).joined(separator: ", "), .secondary)

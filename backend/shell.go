@@ -886,6 +886,11 @@ func (s *Shell) planTokens(src source, t tokens, expanded map[string]bool) *Plan
 		}
 	case meansBuiltin:
 		p.Action = "builtin"
+		if name == "exit" {
+			if remove, problem := s.leaving(p.args); remove && problem == "" {
+				p.Message = "Close the tab and remove Swiftty's backend from this machine"
+			}
+		}
 	default:
 		p.Action, p.Path = "run", meanings[choice]
 	}
@@ -893,6 +898,29 @@ func (s *Shell) planTokens(src source, t tokens, expanded map[string]bool) *Plan
 		out.Choices, out.Choice, out.cycles = meanings, choice, name
 	}
 	return out
+}
+
+// removeBackend is what "exit" can be told on another machine: Swiftty's backend, which
+// the app put there, goes from it as the tab closes.
+const removeBackend = "--remove-backend"
+
+// leaving reads the arguments of "exit": whether the backend is to be removed from the
+// machine as well, or what stands in the way. (Removing it is the app's to do, as putting
+// it there was. On the app's own machine the backend is part of the app.) Anything that
+// isn't an option is let be, as the exit code a shell would take there.
+func (s *Shell) leaving(args []string) (remove bool, problem string) {
+	for _, a := range args {
+		switch {
+		case a == removeBackend:
+			remove = true
+		case strings.HasPrefix(a, "-"):
+			return false, "exit doesn't know " + a + ": exit " + removeBackend
+		}
+	}
+	if remove && s.OpensHosts {
+		return false, "Swiftty's backend is part of the app on this Mac: " + removeBackend + " is for a tab on another machine"
+	}
+	return remove, ""
 }
 
 // opensHost says whether "ssh" with these arguments is the app's own command: a tab of

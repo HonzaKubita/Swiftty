@@ -505,6 +505,25 @@ struct HostTests {
         #expect(Backend.platform(system: "Linux", machine: "riscv64") == nil)
     }
 
+    @Test func removingTheBackendLeavesWhatIsNotSwifttys() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("swiftty-remove-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appendingPathComponent((SSH.backendPath as NSString).deletingLastPathComponent)
+        let fm = FileManager.default
+        func remove() -> String? { Subprocess.run("/bin/sh", ["-c", SSH.remoteCommand(SSH.removeScript)], environment: ["HOME": home.path, "PATH": "/usr/bin:/bin"]) }
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: home.appendingPathComponent(SSH.backendPath))
+        try Data("x".utf8).write(to: folder.appendingPathComponent("swiftty-backend-1"))
+        try Data("x".utf8).write(to: folder.appendingPathComponent("notes"))
+        // Every version goes; a folder that holds something else stays, with it.
+        #expect(remove() != nil)
+        #expect(try fm.contentsOfDirectory(atPath: folder.path) == ["notes"])
+        // With nothing else in it the folder goes too, and nothing there to remove is no failure.
+        try fm.removeItem(at: folder.appendingPathComponent("notes"))
+        #expect(remove() != nil && !fm.fileExists(atPath: folder.path))
+        #expect(remove() != nil)
+    }
+
     @Test func remoteCommandSurvivesTheLoginShell() throws {
         // What sshd does with it: hand the string to the login shell's -c.
         let script = "printf '%s|' \"it's\" 'a \"b\"' $((1+1)); printf done"

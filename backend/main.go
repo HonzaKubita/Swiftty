@@ -153,6 +153,8 @@ type message struct {
 	Code     *int              `json:"code,omitempty"`
 	Path     string            `json:"path,omitempty"`
 	Size     *int64            `json:"size,omitempty"`
+	// With the result "exit": the backend is to be removed from the machine as the tab closes.
+	RemoveBackend bool `json:"removeBackend,omitempty"`
 }
 
 // refused is the answer to a request that wasn't carried out, with why.
@@ -1069,7 +1071,11 @@ func (b *backend) builtin(p *Plan, done func(note) message) message {
 	case "clear":
 		return message{Result: "clear"}
 	case "exit":
-		return message{Result: "exit"}
+		remove, problem := s.leaving(p.args)
+		if problem != "" {
+			return done(note{Kind: "error", Text: problem, Error: true})
+		}
+		return message{Result: "exit", RemoveBackend: remove}
 	}
 	return message{Result: "refused"}
 }

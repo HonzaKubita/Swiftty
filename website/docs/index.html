@@ -481,7 +481,7 @@ make: *** [test] Error 1</div>
         <li><strong>Password only?</strong> Give the password once: Swiftty makes a key for that host, installs it there and names it in the host's entry. A server this Mac has not seen is shown with its key's fingerprint first.</li>
         <li><strong>Connect Once…</strong> opens a tab on a host without adding it anywhere.</li>
         <li><strong><kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd></strong> picks the machine for a new tab; so does the <strong>+</strong> beside a machine in the sidebar. Typing <code>ssh you@devbox</code> opens the same sheet (<kbd>⇧</kbd> <kbd>Return</kbd> runs the plain ssh program instead).</li>
-        <li><strong>First tab on a host:</strong> ssh connects in the tab, so passwords, passphrases and host-key questions work as always. Then Swiftty asks whether it may install its backend: one file of about 3 MB in <code>~/.local/share/swiftty/</code>. Nothing keeps running when no tab uses it, and deleting the folder removes it.</li>
+        <li><strong>First tab on a host:</strong> ssh connects in the tab, so passwords, passphrases and host-key questions work as always. Then Swiftty asks whether it may install its backend: one file of about 3 MB in <code>~/.local/share/swiftty/</code>. Nothing keeps running when no tab uses it, and deleting the folder removes it: <code>exit --remove-backend</code> in a tab on the host does that as it closes the tab.</li>
         <li><strong>If you decline</strong>, or the machine is not Linux or macOS on Intel or ARM, the tab is plain ssh with the server's own shell.</li>
         <li><strong>A server's localhost in your browser.</strong> A click on a <code>localhost</code> link in a server tab offers to forward the port to this Mac, over the tab's own connection, without <code>ssh -L</code>. The forward is a chip above the prompt.</li>
         <li><strong>When a host can't be reached</strong>, the tab says why in place of the prompt, including when macOS is keeping Swiftty off the local network.</li>
@@ -1217,7 +1217,7 @@ scripts/bundle.sh release    # builds the backend and the app into build/Swiftty
       alias: 'Adds an alias to the tab. The backend keeps it and expands it in later lines.',
       unalias: 'Removes an alias from the tab.',
       clear: 'Clears the blocks. The backend tells the app; nothing is printed.',
-      exit: 'Closes the tab.',
+      exit: 'Closes the tab. On a server, exit --remove-backend removes Swiftty’s backend from it as well.',
       edit: 'Opens the file in Swiftty’s editor, in the pane’s place. On a server the file is brought over through the backend.',
       view: 'Shows the file in Swiftty’s viewer, in the pane’s place.',
       browse: 'Opens the file browser on the tab’s folder.',

@@ -196,6 +196,28 @@ struct BackendTests {
         backend.close()
     }
 
+    @Test func exitCanAskForTheBackendToBeRemovedFromAServer() async throws {
+        func run(_ line: String, on backend: BackendConnection) async -> BackendMessage? { await backend.ask(BackendRequest(op: "run", text: line, cols: 80, rows: 24)) }
+        // On a server's tab the app is told to remove the backend as it closes the tab.
+        let (server, heard, _) = try start(cwd: "/")
+        await heard.wait { heard.messages.contains { $0.ev == "ready" } }
+        #expect(await server.ask(BackendRequest(op: "plan", text: "exit --remove-backend"))?.plan?.message == "Close the tab and remove Swiftty's backend from this machine")
+        #expect(await run("exit --remove", on: server)?.note?.error == true)
+        let plain = await run("exit", on: server)
+        #expect(plain?.result == "exit" && plain?.removeBackend != true)
+        let removing = await run("exit --remove-backend", on: server)
+        #expect(removing?.result == "exit" && removing?.removeBackend == true)
+        server.close()
+
+        // On the app's machine the backend is the app's own: the tab stays, and says so.
+        let (backend, listener, _) = try start(cwd: "/", local: true)
+        await listener.wait { listener.messages.contains { $0.ev == "ready" } }
+        let refused = await run("exit --remove-backend", on: backend)
+        #expect(refused?.result == "note" && refused?.note?.error == true)
+        #expect(await run("exit", on: backend)?.result == "exit")
+        backend.close()
+    }
+
     @Test func sshToAHostIsSwifttysOwnOnTheAppsMachine() async throws {
         let (backend, listener, _) = try start(cwd: "/", local: true)
         await listener.wait { listener.messages.contains { $0.ev == "ready" } }

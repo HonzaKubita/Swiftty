@@ -162,15 +162,36 @@ enum SSH {
         done
         """
         guard let file = try? FileHandle(forReadingFrom: binary) else { return "The backend for that machine is missing from Swiftty." }
+        return await run(script, on: destination, input: file)
+    }
+
+    /// Removes the backend from the machine it runs on: every version of it, and its folder
+    /// when nothing else is in it.
+    static let removeScript = """
+    d="$HOME/\((backendPath as NSString).deletingLastPathComponent)"
+    rm -f "$d"/swiftty-backend-* || exit 1
+    rmdir "$d" 2>/dev/null
+    exit 0
+    """
+
+    /// Remove Swiftty's backend from the machine over the shared connection. (Tabs running
+    /// on it keep running, as above.) Returns what went wrong, if anything.
+    static func removeBackend(from destination: String) async -> String? {
+        await run(removeScript, on: destination, input: .nullDevice)
+    }
+
+    /// Run a script on the machine over the shared connection, to its end. Returns what
+    /// went wrong, if anything.
+    private static func run(_ script: String, on destination: String, input: FileHandle) async -> String? {
         let ssh = Process()
         ssh.executableURL = URL(fileURLWithPath: executable)
         ssh.arguments = options(interactive: false) + ["--", destination, remoteCommand(script)]
-        ssh.standardInput = file
+        ssh.standardInput = input
         ssh.standardOutput = FileHandle.nullDevice
         switch await finish(ssh) {
         case .exited(status: 0, _): return nil
         case .exited(let status, let said): return said.isEmpty ? "ssh ended with code \(status)" : said
-        case .cancelled: return "The upload was cancelled."
+        case .cancelled: return "ssh was stopped."
         case .notStarted(let why): return why
         }
     }

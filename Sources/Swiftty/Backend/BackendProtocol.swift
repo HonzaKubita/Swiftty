@@ -107,6 +107,8 @@ struct BackendMessage: Decodable, Sendable {
     var code: Int32?
     var path: String?
     var size: Int64?
+    /// With the result "exit": the backend is to be removed from the machine as the tab closes.
+    var removeBackend: Bool?
     /// A stretch of a file's bytes (it comes in a frame of its own, not as JSON).
     var bytes: Data?
 }

@@ -168,6 +168,7 @@ Swiftty's own command language is small on purpose:
 | `*.log`, `file?.txt` | File names are matched. |
 | `NAME=value command` | The variable is set for that one command. `NAME=value` alone sets it for the tab. |
 | `cd`, `export`, `unset`, `alias`, `unalias`, `clear`, `exit` | Swiftty does these itself. A folder's path by itself goes there. |
+| `exit --remove-backend` | In a tab on a server: closes the tab and removes Swiftty's backend from that server. Other tabs there keep running, and the next time you connect Swiftty asks about installing it again. |
 | `edit notes.txt` | Opens the file in Swiftty's own editor, in the pane's place until you close it: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>F</kbd> finds, <kbd>Esc</kbd> closes. A file that isn't there yet is made when you save. |
 | `browse` | Opens the file browser on the tab's folder (a click on the folder pill does the same): click a folder to look into it, and a file to see it in the viewer (<kbd>⇧</kbd> <kbd>Return</kbd>, or a right click: in a split of its own). The shell stays where it is until **Go Here** (<kbd>⌥</kbd> <kbd>Return</kbd>) takes it to the folder you are looking at. The way to the folder is along the bottom, each step a click away. |
 | `view photo.jpg` | Shows a file in Swiftty's own viewer, in the pane's place until you close it (split the tab first, and it stays up beside your terminal): images, film and sound, PDFs and office documents; Markdown as a formatted page; CSV as a table you can sort; other text as text. A text file can be switched to the editor and back. |
@@ -219,7 +220,7 @@ The first time you open a tab on a host:
 
 1. ssh connects in the tab, so passwords, key passphrases and host-key questions work as they always do.
 2. Swiftty checks what the machine is and asks whether it may install its backend there. <kbd>Return</kbd> installs, <kbd>Esc</kbd> declines.
-3. Installing copies one file of about 3 MB to `~/.local/share/swiftty/` on the server, over the same ssh connection. Nothing else is changed, nothing keeps running when no tab uses it, and deleting that folder removes it.
+3. Installing copies one file of about 3 MB to `~/.local/share/swiftty/` on the server, over the same ssh connection. Nothing else is changed, nothing keeps running when no tab uses it, and deleting that folder removes it: `exit --remove-backend` in a tab on the server does that as it closes the tab.
 
 From then on, tabs on that host open straight into Swiftty's prompt and reuse the connection. If you decline, or the
 machine is not Linux or macOS on Intel or ARM, the tab is plain ssh with the server's own shell.

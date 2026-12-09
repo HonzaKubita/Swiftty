@@ -244,6 +244,24 @@ func TestAliasesAndBuiltins(t *testing.T) {
 	expect(t, []any{s.set(p).Text, s.plan("gs").Alias}, []any{"Alias gs", "git status"})
 }
 
+func TestExitCanTakeTheBackendOffAnotherMachine(t *testing.T) {
+	s := fixture(t)
+	said := func(line string) []any {
+		remove, problem := s.leaving(s.plan(line).args)
+		return []any{remove, problem}
+	}
+	expect(t, said("exit"), []any{false, ""})
+	expect(t, said("exit 0"), []any{false, ""})
+	expect(t, said("exit --remove-backend"), []any{true, ""})
+	expect(t, s.plan("exit --remove-backend").Message, "Close the tab and remove Swiftty's backend from this machine")
+	expect(t, said("exit --remove"), []any{false, "exit doesn't know --remove: exit --remove-backend"})
+	// On the app's own machine the backend is the app's.
+	s.OpensHosts = true
+	expect(t, said("exit"), []any{false, ""})
+	expect(t, said("exit --remove-backend"), []any{false, "Swiftty's backend is part of the app on this Mac: --remove-backend is for a tab on another machine"})
+	expect(t, s.plan("exit --remove-backend").Message, "")
+}
+
 func TestALineThatCannotBeSetChangesNothing(t *testing.T) {
 	s := fixture(t)
 	expect(t, s.set(s.plan("export GOOD=1 2BAD=x ALSO=3")), note{Kind: "error", Text: "2BAD can't be a variable's name", Error: true})

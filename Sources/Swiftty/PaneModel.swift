@@ -318,6 +318,8 @@ final class PaneModel {
     @ObservationIgnored private var engineProblem: String?
     /// The backend being copied to the tab's machine, while it is.
     @ObservationIgnored private var installing: Task<Void, Never>?
+    /// The backend being removed from the tab's machine (`exit --remove-backend`).
+    @ObservationIgnored private var removing: Task<Void, Never>?
     /// The tab as plugins see it: what they may ask of its machine goes through the backend.
     @ObservationIgnored private let pluginTab = PluginTab()
     @ObservationIgnored private var startupFileObservation: NSObjectProtocol?
@@ -530,6 +532,8 @@ final class PaneModel {
         // (An upload under way is ended: its ssh is told to stop.)
         installing?.cancel()
         installing = nil
+        removing?.cancel()
+        removing = nil
         // What runs minimised goes with the tab.
         jobs.forEach { $0.hangUp() }
         jobs = []
@@ -757,9 +761,11 @@ final class PaneModel {
                 self.note(line, BlockNote(symbol: viewing ? "eye" : "square.and.pencil", text: shown))
             case "exit":
                 if remembered { self.history.add(line) }
-                let onExit = self.onExit
-                self.onExit = nil
-                onExit?()
+                if message.removeBackend == true, self.isRemote, let destination = self.destination {
+                    self.removeBackend(from: destination, line: line)
+                } else {
+                    self.leave()
+                }
             case "empty":
                 break
             default:
@@ -768,6 +774,34 @@ final class PaneModel {
                 return
             }
             done?(true)
+        }
+    }
+
+    /// `exit`: the pane is done.
+    private func leave() {
+        let onExit = self.onExit
+        self.onExit = nil
+        onExit?()
+    }
+
+    /// `exit --remove-backend`: Swiftty's backend goes from the machine, then the pane. The
+    /// machine's other tabs keep the backend they run on (the system holds a removed program
+    /// until it ends); the next tab that connects there is asked about installing it again.
+    private func removeBackend(from destination: String, line: String) {
+        status = .connecting("Removing Swiftty's backend from \(hostName)…")
+        removing?.cancel()
+        removing = Task { [weak self] in
+            let problem = await SSH.removeBackend(from: destination)
+            // (Cancelled: the tab closed meanwhile, and there is nothing left to say it in.)
+            guard let self, !Task.isCancelled, self.backend != nil else { return }
+            self.removing = nil
+            self.status = .live
+            if let problem {
+                self.note(line, BlockNote(symbol: "exclamationmark.triangle",
+                                          text: "Couldn't remove the backend from \(self.hostName): \(problem)", isError: true))
+            } else {
+                self.leave()
+            }
         }
     }
 
