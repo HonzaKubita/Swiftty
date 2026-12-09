@@ -326,6 +326,9 @@ private struct ShellCommands: View {
         Button("Show Variables") { pane?.showingEnvironment.toggle() }
             .shortcut(.showVariables, in: model.settings)
             .disabled(shown == nil)
+        Button("Browse Files") { pane?.toggleBrowser() }
+            .shortcut(.browseFiles, in: model.settings)
+            .disabled(shown?.canToggleBrowser != true)
         Button("Startup File…") { model.commandTarget?.showStartupFile() }
             .shortcut(.startupFile, in: model.settings)
             .disabled(shown == nil || state?.isQuickTerminal == true)

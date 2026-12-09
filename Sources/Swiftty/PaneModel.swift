@@ -957,6 +957,21 @@ final class PaneModel {
         submit(line, remembered: false)
     }
 
+    /// Shell › Browse Files (⌘B): the file browser on the tab's folder, as `browse` opens it
+    /// (and as a click on the folder pill does); with the browser open, it closes.
+    func toggleBrowser() {
+        if let browser {
+            browser.close()
+        } else {
+            submit("browse", remembered: false)
+        }
+    }
+
+    /// Whether Browse Files has something to do: a browser to close, or a prompt that would take `browse`.
+    var canToggleBrowser: Bool {
+        browser != nil || (status == .live && shellState == .prompt && session == nil)
+    }
+
     /// Open the file browser on a folder of the tab's machine. Looking around in it leaves
     /// the shell where it is; "Go Here" makes the folder being looked at the shell's own.
     private func browse(_ folder: String) {

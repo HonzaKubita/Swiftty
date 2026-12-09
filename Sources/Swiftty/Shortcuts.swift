@@ -69,7 +69,7 @@ struct Shortcut: Codable, Hashable, Sendable {
 /// The menu commands whose shortcut the person can choose (Settings › Shortcuts).
 enum MenuCommand: String, CaseIterable, Identifiable, Sendable {
     case newWindow, newTab, newTabOn, quickTerminal, close, closeWindow
-    case runInShell, showVariables, startupFile, showLastOutput, findInLastOutput, minimise, stop, kill, clear
+    case runInShell, showVariables, browseFiles, startupFile, showLastOutput, findInLastOutput, minimise, stop, kill, clear
     case nextTab, previousTab, renameTab, tabIcon
     case splitRight, splitDown, splitLeft, splitUp
     case paneLeft, paneRight, paneUp, paneDown
@@ -80,7 +80,7 @@ enum MenuCommand: String, CaseIterable, Identifiable, Sendable {
     /// The menus, in the menu bar's order, with their commands in theirs.
     static let groups: [(title: String, commands: [MenuCommand])] = [
         ("File", [.newWindow, .newTab, .newTabOn, .quickTerminal, .close, .closeWindow]),
-        ("Shell", [.runInShell, .showVariables, .startupFile, .showLastOutput, .findInLastOutput, .minimise, .stop, .kill, .clear]),
+        ("Shell", [.runInShell, .showVariables, .browseFiles, .startupFile, .showLastOutput, .findInLastOutput, .minimise, .stop, .kill, .clear]),
         ("Tabs", [.nextTab, .previousTab, .renameTab, .tabIcon]),
         ("Panes", [.splitRight, .splitDown, .splitLeft, .splitUp, .paneLeft, .paneRight, .paneUp, .paneDown,
                    .dividerLeft, .dividerRight, .dividerUp, .dividerDown]),
@@ -96,6 +96,7 @@ enum MenuCommand: String, CaseIterable, Identifiable, Sendable {
         case .closeWindow: "Close Window"
         case .runInShell: "Run in Your Shell"
         case .showVariables: "Show Variables"
+        case .browseFiles: "Browse Files"
         case .startupFile: "Startup File…"
         case .showLastOutput: "Show All of the Last Output"
         case .findInLastOutput: "Find in the Last Output…"
@@ -133,6 +134,7 @@ enum MenuCommand: String, CaseIterable, Identifiable, Sendable {
         case .closeWindow: Shortcut("w", [.command, .shift])
         case .runInShell: Shortcut("return")
         case .showVariables: Shortcut("e", [.command, .shift])
+        case .browseFiles: Shortcut("b")
         case .showLastOutput: Shortcut("o", [.command, .shift])
         case .findInLastOutput: Shortcut("f", [.command, .shift])
         case .minimise: Shortcut("m", [.command, .shift])

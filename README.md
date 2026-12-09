@@ -136,6 +136,7 @@ These are the shortcuts Swiftty comes with. The ones that are menu commands can 
 | <kbd>⌘</kbd> <kbd>Return</kbd> | Run the line in zsh |
 | <kbd>⌥</kbd> <kbd>Tab</kbd> | Use the next thing the command's name means (alias, Swiftty's own, each program) |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | Show the tab's variables |
+| <kbd>⌘</kbd> <kbd>B</kbd> | Browse the folder's files (again to close the browser) |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> | Show all of the last command's output |
 | <kbd>⌘</kbd> <kbd>T</kbd> | New tab |
 | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd> | New tab on… (pick the machine) |
