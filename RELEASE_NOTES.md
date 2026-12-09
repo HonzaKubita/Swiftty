@@ -5,6 +5,13 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.10.0
+
+### New
+
+- **`exit --remove-backend` takes Swiftty's backend off a server.** In a tab on a server, it removes the backend Swiftty installed there and closes the tab. Other tabs on that server keep running, and the next time you connect Swiftty asks about installing it again.
+- **⌘B opens the file browser.** Shell › Browse Files shows the tab's folder, as `browse` and a click on the folder pill do; ⌘B again closes it. The shortcut can be changed in Settings › Shortcuts.
+
 ## 0.9.2
 
 ### Changed
