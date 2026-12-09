@@ -6,6 +6,6 @@ vendor/ghostty/
 xcuserdata/
 .DS_Store
 # Private notes, not part of the app
-docs/
+/docs/
 .claude/
 dist/

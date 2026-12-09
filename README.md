@@ -241,6 +241,8 @@ the command's block when it ends, so nothing one program does to its terminal re
 Either way the two talk over the backend's standard input and output, in small length-prefixed messages described
 at the top of [`backend/main.go`](backend/main.go).
 
+The [docs](https://swiftty.sh/docs/#built) go through all of it with diagrams, and give the reason behind each choice.
+
 ### Building from source
 
 You need Xcode 27, [Zig](https://ziglang.org) (for Ghostty's terminal engine) and [Go](https://go.dev) (for the backend):

@@ -1,0 +1,1308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swiftty Docs</title>
+<meta name="description" content="Everything Swiftty does, and how it is built: the app, the backend, the protocol between them, and the reasons behind each choice.">
+<link rel="canonical" href="https://swiftty.sh/docs/">
+<link rel="icon" type="image/png" href="../favicon.png">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<style>
+  :root {
+    --bg: #faf8f5; --card: #ffffff; --soft: #f1ece5; --line: #e4ddd4;
+    --ink: #1d1a18; --text: #4a443f; --muted: #6b645e; --faint: #9a928a;
+    --accent: #f05a33; --accent-ink: #d8481f; --accent-soft: #fdeee8;
+    --be: #2f7d6b; --be-soft: #e6f2ee;
+    --zsh: #6a5acd; --zsh-soft: #eeecfb;
+    --bad: #d33a2c; --good: #2e9e5b;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; scroll-padding-top: 76px; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    font-size: 17px; line-height: 1.6; -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent-ink); }
+  code, kbd, pre { font-family: var(--mono); }
+  code { font-size: .88em; background: var(--soft); padding: 1px 6px; border-radius: 6px; color: var(--ink); }
+  kbd {
+    font-size: .82em; background: var(--card); border: 1px solid var(--line); border-bottom-width: 2px;
+    padding: 1px 6px; border-radius: 6px; color: var(--ink); white-space: nowrap;
+  }
+  pre {
+    margin-top: 16px; padding: 14px 16px; border-radius: 12px; background: var(--card); border: 1px solid var(--line);
+    font-size: 14px; line-height: 1.55; color: var(--ink); overflow-x: auto;
+  }
+  pre code { background: none; padding: 0; font-size: inherit; }
+
+  /* The bar along the top. */
+  .top {
+    position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 20px;
+    height: 60px; padding: 0 20px; background: rgba(250, 248, 245, .86);
+    -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); border-bottom: 1px solid var(--line);
+  }
+  .top .home { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); font-weight: 700; font-size: 18px; letter-spacing: -0.02em; }
+  .top .home img { width: 30px; height: 30px; }
+  .top .home span { font-weight: 500; color: var(--faint); }
+  .top nav { margin-left: auto; display: flex; align-items: center; gap: 18px; font-size: 15px; }
+  .top nav a { color: var(--muted); text-decoration: none; }
+  .top nav a:hover { color: var(--ink); }
+  .top nav .get { color: #fff; background: var(--accent); padding: 7px 14px; border-radius: 10px; font-weight: 600; }
+  .top nav .get:hover { color: #fff; background: #e04a24; }
+
+  .page { max-width: 1180px; margin: 0 auto; padding: 0 20px 96px; display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 44px; }
+  .toc { position: sticky; top: 60px; align-self: start; max-height: calc(100vh - 60px); overflow-y: auto; padding: 32px 0 32px; margin-left: -10px; font-size: 14.5px; }
+  /* The list's scroll bar: thin, and only there while the pointer is over the list. */
+  .toc { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+  .toc:hover { scrollbar-color: var(--line) transparent; }
+  .toc summary { display: none; }
+  .toc h4 { margin: 22px 10px 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); font-weight: 600; }
+  .toc h4:first-of-type { margin-top: 0; }
+  .toc a { display: block; padding: 4px 10px; border-radius: 8px; color: var(--muted); text-decoration: none; }
+  .toc a:hover { color: var(--ink); }
+  .toc a.here { color: var(--accent-ink); background: var(--accent-soft); font-weight: 600; }
+
+  article { min-width: 0; padding-top: 40px; }
+  .intro h1 { font-size: 46px; line-height: 1.1; letter-spacing: -0.035em; color: var(--ink); }
+  .intro p { margin-top: 14px; font-size: 19px; color: var(--muted); max-width: 660px; }
+  .jump { margin-top: 26px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .jump a { display: block; padding: 18px 20px; border-radius: 16px; background: var(--card); border: 1px solid var(--line); text-decoration: none; color: var(--text); transition: border-color .2s, transform .2s; }
+  .jump a:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .jump b { display: block; color: var(--ink); font-size: 18px; letter-spacing: -0.01em; }
+  .jump span { font-size: 15px; color: var(--muted); }
+
+  .part { margin-top: 84px; padding-top: 28px; border-top: 1px solid var(--line); }
+  .part > .label { font-size: 13px; text-transform: uppercase; letter-spacing: .1em; color: var(--accent-ink); font-weight: 700; }
+  .part > h2 { margin-top: 6px; font-size: 38px; line-height: 1.15; letter-spacing: -0.03em; color: var(--ink); }
+  .part > .lede { margin-top: 12px; font-size: 19px; color: var(--muted); max-width: 680px; }
+  section { margin-top: 60px; }
+  section > h3 { font-size: 26px; letter-spacing: -0.02em; color: var(--ink); line-height: 1.25; }
+  section h4 { margin-top: 30px; font-size: 18px; color: var(--ink); letter-spacing: -0.01em; }
+  section p { margin-top: 14px; max-width: 720px; }
+  section ul, section ol { margin: 14px 0 0 22px; max-width: 700px; }
+  section li { margin-top: 7px; }
+  section li::marker { color: var(--faint); }
+  strong { color: var(--ink); }
+
+  /* A reason, set apart from what it explains. */
+  .why { margin-top: 20px; max-width: 720px; padding: 14px 18px 16px; border-radius: 14px; background: var(--accent-soft); }
+  .why b.tag { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .09em; color: var(--accent-ink); }
+  .why p { margin-top: 4px; font-size: 16px; }
+  .why p + p { margin-top: 10px; }
+  .note { margin-top: 20px; max-width: 720px; padding: 14px 18px; border-radius: 14px; background: var(--soft); font-size: 15.5px; color: var(--muted); }
+
+  table { margin-top: 18px; width: 100%; border-collapse: collapse; font-size: 15.5px; }
+  .tablewrap { overflow-x: auto; }
+  th { text-align: left; font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--faint); font-weight: 600; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--line); }
+  td { padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td:first-child { white-space: nowrap; }
+  td.wrap { white-space: normal; }
+
+  figure { margin-top: 24px; }
+  figure.media video, figure.media img { display: block; width: 100%; height: auto; border-radius: 16px; border: 1px solid var(--line); }
+  figcaption { margin-top: 10px; font-size: 14px; color: var(--faint); max-width: 720px; }
+  .pics { margin-top: 24px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .pics figure { margin-top: 0; }
+
+  /* Diagrams. */
+  .diagram { margin-top: 24px; padding: 22px; border-radius: 18px; background: var(--card); border: 1px solid var(--line); }
+  .diagram .scroll { overflow-x: auto; }
+  .diagram svg { display: block; width: 100%; min-width: 620px; height: auto; font-family: inherit; }
+  .diagram h5 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); font-weight: 600; margin-bottom: 14px; }
+  svg .t { font-size: 17px; font-weight: 600; fill: var(--ink); }
+  svg .s { font-size: 14px; fill: var(--muted); }
+  svg .h { font-size: 14px; font-weight: 700; letter-spacing: .06em; }
+  svg .m { font-family: var(--mono); font-size: 14px; fill: var(--ink); }
+  svg .box { fill: var(--card); stroke: var(--line); }
+  svg .app { fill: var(--accent-soft); stroke: #f6c9ba; }
+  svg .bek { fill: var(--be-soft); stroke: #bfdcd3; }
+  svg .oth { fill: var(--soft); stroke: var(--line); }
+
+  /* Three ways to build a terminal: stacks of layers. */
+  .stacks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .stack { display: flex; flex-direction: column; gap: 8px; }
+  .stack h6 { font-size: 15px; color: var(--ink); }
+  .stack small { font-size: 13px; color: var(--faint); min-height: 2.9em; line-height: 1.4; }
+  .layer { flex: 1; padding: 11px 13px; border-radius: 11px; font-size: 13.5px; line-height: 1.4; border: 1px solid var(--line); background: var(--soft); color: var(--muted); }
+  .layer b { display: block; color: var(--ink); font-size: 14px; }
+  .layer.text { background: repeating-linear-gradient(135deg, #f1ece5 0 8px, #ebe5dc 8px 16px); }
+  .layer.app { background: var(--accent-soft); border-color: #f6c9ba; }
+  .layer.be { background: var(--be-soft); border-color: #bfdcd3; }
+  .layer.zsh { background: var(--zsh-soft); border-color: #d5d0f3; }
+
+  /* Who says what to whom, top to bottom. */
+  .seq { display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, .9fr) minmax(0, 1fr); column-gap: 0; row-gap: 8px; font-size: 14px; line-height: 1.4; }
+  .seq .head { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; font-weight: 700; padding: 6px 12px; border-radius: 9px; text-align: center; }
+  .seq .head.a { background: var(--accent-soft); color: var(--accent-ink); }
+  .seq .head.b { background: var(--be-soft); color: var(--be); }
+  .seq .head.mid { color: var(--faint); }
+  .seq .cell { padding: 9px 12px; border-radius: 10px; background: var(--soft); align-self: center; }
+  .seq .cell b { color: var(--ink); }
+  .seq .none { background: none; }
+  .seq .wire { align-self: center; text-align: center; font-family: var(--mono); font-size: 12px; color: var(--muted); padding: 0 6px; position: relative; }
+  .seq .wire::after { content: ""; display: block; height: 2px; margin-top: 4px; background: var(--faint); border-radius: 2px; }
+  .seq .wire::before { content: ""; position: absolute; bottom: -4px; width: 0; height: 0; border: 5px solid transparent; }
+  .seq .wire.r::before { right: 4px; border-left-color: var(--faint); border-right-width: 0; }
+  .seq .wire.l::before { left: 4px; border-right-color: var(--faint); border-left-width: 0; }
+  .seq .wire.quiet::after, .seq .wire.quiet::before { display: none; }
+  .seq .n { display: inline-block; width: 20px; height: 20px; margin-right: 6px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 11.5px; font-weight: 700; text-align: center; line-height: 20px; font-family: inherit; }
+
+  /* A frame, byte by byte. */
+  .frame { display: flex; gap: 6px; font-family: var(--mono); font-size: 13px; }
+  .frame div { padding: 12px 10px; border-radius: 10px; text-align: center; border: 1px solid var(--line); background: var(--soft); color: var(--ink); min-width: 0; }
+  .frame div small { display: block; margin-top: 4px; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 11.5px; color: var(--muted); }
+  .frame .k { flex: 0 0 76px; background: var(--accent-soft); border-color: #f6c9ba; }
+  .frame .t4 { flex: 0 0 128px; white-space: nowrap; background: var(--be-soft); border-color: #bfdcd3; }
+  .frame small { white-space: normal; }
+  .frame .p { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kinds { margin-top: 16px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; font-size: 13.5px; }
+  .kinds div { padding: 10px 12px; border-radius: 10px; background: var(--soft); }
+  .kinds b { font-family: var(--mono); font-size: 16px; color: var(--accent-ink); margin-right: 6px; }
+  .kinds span { display: block; font-size: 12px; color: var(--faint); margin-top: 2px; }
+
+  /* The pane, drawn small. */
+  .pane { border-radius: 16px; background: #f6f3ee; border: 1px solid var(--line); padding: 14px 14px 14px 40px; display: flex; flex-direction: column; gap: 10px; font-size: 13px; position: relative; }
+  .blk { border-radius: 12px; background: var(--card); border: 1px solid var(--line); padding: 10px 12px; position: relative; }
+  .blk.fail { border-color: #efb0a8; }
+  .blk .cmd { display: flex; gap: 10px; align-items: baseline; font-family: var(--mono); color: var(--ink); font-weight: 600; }
+  .blk .cmd span { margin-left: auto; font-family: -apple-system, sans-serif; font-weight: 400; font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+  .blk .cmd span.bad { color: var(--bad); }
+  .blk .out { margin-top: 6px; font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--muted); white-space: pre; overflow: hidden; }
+  .blk.live { border-color: #f6c9ba; box-shadow: 0 0 0 3px var(--accent-soft); }
+  .caps { display: inline-flex; gap: 5px; margin-left: auto; }
+  .caps i { font-style: normal; font-family: -apple-system, sans-serif; font-weight: 500; font-size: 11px; padding: 2px 9px; border-radius: 99px; background: var(--soft); color: var(--muted); }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .pill { font-size: 12px; padding: 3px 10px; border-radius: 99px; background: var(--card); border: 1px solid var(--line); color: var(--ink); white-space: nowrap; }
+  .pill.g { color: var(--be); border-color: #bfdcd3; background: var(--be-soft); }
+  .pill.run::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--good); margin-right: 6px; }
+  .chip { font-size: 12px; padding: 3px 9px; border-radius: 8px; border: 1px dashed var(--faint); color: var(--muted); white-space: nowrap; }
+  .chip.done { border-style: solid; border-color: var(--line); background: var(--card); color: var(--ink); }
+  .chip.on { border-style: solid; border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+  .field { border-radius: 12px; background: var(--card); border: 1px solid var(--line); padding: 10px 12px; }
+  .field .line { font-family: var(--mono); font-size: 13.5px; color: var(--ink); }
+  .field .line b { color: var(--be); }
+  .field .line u { text-decoration: none; color: var(--faint); }
+  .field .says { margin-top: 5px; font-size: 11.5px; color: var(--faint); }
+  .mark { position: absolute; left: -31px; top: 1px; width: 22px; height: 22px; border-radius: 50%; background: var(--ink); color: #fff; font: 700 12px/22px -apple-system, sans-serif; text-align: center; }
+  .wrapmark { position: relative; }
+  .legend { margin-top: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 22px; font-size: 14px; }
+  .legend div { display: flex; gap: 9px; }
+  .legend .mark { position: static; flex: none; margin-top: 1px; }
+  .legend span span { display: block; font-size: 12.5px; color: var(--faint); }
+
+  /* Try a line. */
+  .try input {
+    width: 100%; font: 15px var(--mono); padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--ink); outline: none;
+  }
+  .try input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .try .ex { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .try .ex button { font: 12.5px var(--mono); padding: 4px 10px; border-radius: 99px; border: 1px solid var(--line); background: var(--card); color: var(--muted); cursor: pointer; }
+  .try .ex button:hover { border-color: var(--accent); color: var(--accent-ink); }
+  .verdict { margin-top: 16px; padding: 14px 16px; border-radius: 12px; background: var(--soft); min-height: 92px; }
+  .verdict .who { display: inline-block; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; padding: 3px 10px; border-radius: 99px; background: var(--line); color: var(--muted); }
+  .verdict.own .who { background: var(--accent); color: #fff; }
+  .verdict.run .who { background: var(--be); color: #fff; }
+  .verdict.zsh .who { background: var(--zsh); color: #fff; }
+  .verdict p { margin-top: 8px; font-size: 15px; max-width: none; }
+  .verdict .argv { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .verdict .argv span { font: 12.5px var(--mono); padding: 3px 9px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); color: var(--ink); }
+  .verdict .argv span em { font: normal 11px -apple-system, sans-serif; color: var(--faint); margin-left: 6px; }
+
+  /* Layers of a tab's variables; one terminal or many; the timeline. */
+  .layers { display: flex; flex-direction: column-reverse; gap: 6px; max-width: 560px; }
+  .layers div { padding: 10px 14px; border-radius: 10px; background: var(--soft); font-size: 14px; }
+  .layers div b { color: var(--ink); }
+  .layers div span { display: block; font-size: 12.5px; color: var(--faint); }
+  .layers div:nth-child(2) { margin: 0 14px; background: var(--be-soft); }
+  .layers div:nth-child(3) { margin: 0 28px; background: var(--accent-soft); }
+  .layers div:nth-child(4) { margin: 0 42px; background: var(--zsh-soft); }
+  .versus { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .versus h6 { font-size: 14.5px; color: var(--ink); margin-bottom: 4px; }
+  .versus small { display: block; font-size: 13px; color: var(--faint); margin-bottom: 10px; line-height: 1.4; }
+  .tty { border-radius: 10px; border: 1px solid var(--line); background: #2a2623; color: #e9e2d8; font: 11.5px/1.55 var(--mono); padding: 8px 10px; white-space: pre; overflow: hidden; }
+  .tty i { font-style: normal; color: #f08a6b; }
+  .tty + .tty { margin-top: 6px; }
+  .tty + .arrow, .arrow { text-align: center; font-size: 12px; color: var(--faint); margin: 4px 0; }
+  .time { position: relative; margin-top: 6px; padding-left: 26px; }
+  .time::before { content: ""; position: absolute; left: 6px; top: 8px; bottom: 8px; width: 2px; background: var(--line); }
+  .time div { position: relative; padding: 8px 0; font-size: 15px; }
+  .time div::before { content: ""; position: absolute; left: -25px; top: 15px; width: 12px; height: 12px; border-radius: 50%; background: var(--card); border: 2px solid var(--accent); }
+  .time b { color: var(--ink); }
+  .time small { display: block; font-size: 13.5px; color: var(--muted); line-height: 1.45; }
+
+  /* Writing a plugin: what a piece of code puts on screen. */
+  .maps { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 18px; align-items: center; }
+  .maps pre { margin-top: 0; background: var(--bg); font-size: 12.5px; }
+  .maps .shows { display: flex; flex-direction: column; gap: 10px; }
+  .maps .shows > small { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--faint); font-weight: 600; }
+  .pill.o { color: var(--accent-ink); border-color: #f6c9ba; background: var(--accent-soft); }
+  .list { border-radius: 12px; border: 1px solid var(--line); background: var(--card); padding: 5px; font-size: 13px; box-shadow: 0 6px 18px rgba(29, 26, 24, .06); }
+  .list div { display: flex; gap: 10px; padding: 5px 9px; border-radius: 8px; font-family: var(--mono); color: var(--ink); }
+  .list div.sel { background: var(--accent-soft); }
+  .list div span { margin-left: auto; font-family: -apple-system, sans-serif; font-size: 12px; color: var(--faint); }
+
+  footer { margin-top: 84px; padding-top: 24px; border-top: 1px solid var(--line); font-size: 14px; color: var(--faint); }
+  footer a { color: inherit; }
+
+  @media (max-width: 900px) {
+    body { font-size: 16px; }
+    .page { display: block; padding: 0 16px 72px; }
+    .toc { position: static; max-height: none; padding: 16px 0 0; margin-left: 0; }
+    .toc summary { display: block; cursor: pointer; padding: 10px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); color: var(--ink); font-weight: 600; }
+    .toc[open] summary { margin-bottom: 14px; }
+    .top nav a.opt { display: none; }
+    article { padding-top: 28px; }
+    .intro h1 { font-size: 34px; }
+    .part > h2 { font-size: 29px; }
+    section > h3 { font-size: 22px; }
+    .jump, .pics, .versus, .legend, .maps { grid-template-columns: 1fr; }
+    .stacks { grid-template-columns: 1fr; }
+    .stack small { min-height: 0; }
+    .kinds { grid-template-columns: 1fr 1fr; }
+    .diagram { padding: 16px; }
+    .seq { grid-template-columns: minmax(0, 1fr) 84px minmax(0, 1fr); font-size: 12.5px; }
+    .seq .wire { font-size: 10.5px; word-break: break-word; }
+    .frame { flex-wrap: wrap; }
+    .frame .p { flex-basis: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <a class="home" href="../"><img src="../icon.png" alt="" width="30" height="30">Swiftty <span>Docs</span></a>
+  <nav>
+    <a class="opt" href="#features">What it does</a>
+    <a class="opt" href="#built">How it is built</a>
+    <a class="opt" href="#write">Plugins</a>
+    <a href="https://github.com/HonzaKubita/Swiftty">GitHub</a>
+    <a class="get" href="../">Download</a>
+  </nav>
+</header>
+
+<div class="page">
+<details class="toc" id="toc" open>
+  <summary>On this page</summary>
+  <h4>What it does</h4>
+  <a href="#tab">A tab at a glance</a>
+  <a href="#prompt">The prompt</a>
+  <a href="#language">How a line runs</a>
+  <a href="#blocks">Command blocks</a>
+  <a href="#programs">Running programs</a>
+  <a href="#files">Files</a>
+  <a href="#windows">Tabs, panes and windows</a>
+  <a href="#hosts">Other machines</a>
+  <a href="#startup">The startup file</a>
+  <a href="#quick">Quick Terminal and menu bar</a>
+  <a href="#plugins">Plugins</a>
+  <a href="#shortcuts">Shortcuts</a>
+  <a href="#missing">Not there yet</a>
+  <h4>How it is built</h4>
+  <a href="#idea">The idea</a>
+  <a href="#two">Two programs</a>
+  <a href="#life">The life of a command</a>
+  <a href="#decide">Own language, or zsh</a>
+  <a href="#terminals">A terminal per command</a>
+  <a href="#protocol">The protocol</a>
+  <a href="#servers">Servers</a>
+  <a href="#environment">Where variables come from</a>
+  <a href="#plugins-built">How plugins run</a>
+  <a href="#map">Map of the code</a>
+  <h4>Writing a plugin</h4>
+  <a href="#p-start">Getting started</a>
+  <a href="#p-events">Events</a>
+  <a href="#p-tab">The tab</a>
+  <a href="#p-pills">Pills</a>
+  <a href="#p-commands">Completions and chips</a>
+  <a href="#p-rest">Network, storage, timers</a>
+  <a href="#p-fast">Keeping it fast</a>
+  <a href="#p-share">Sharing a plugin</a>
+</details>
+
+<article>
+  <div class="intro">
+    <h1>Swiftty, explained</h1>
+    <p>Swiftty is a Mac terminal that is its own shell. This page has three parts: everything it does, how it is put together and why, and how to write a plugin for it.</p>
+    <div class="jump">
+      <a href="#features"><b>What it does</b><span>Every feature, from the prompt to plugins.</span></a>
+      <a href="#built"><b>How it is built</b><span>Two programs, one small protocol, and why.</span></a>
+      <a href="#write"><b>Writing a plugin</b><span>One JavaScript file: pills, completions, chips.</span></a>
+    </div>
+  </div>
+
+  <!-- ─────────────────────────────  Part one  ───────────────────────────── -->
+  <div class="part" id="features">
+    <div class="label">Part one</div>
+    <h2>What it does</h2>
+    <p class="lede">The short version: nothing in Swiftty's interface is made of characters. The prompt, the completions, the status and the output of finished commands are ordinary Mac controls.</p>
+
+    <section id="tab">
+      <h3>A tab at a glance</h3>
+      <p>A tab is a list of finished commands with the command line pinned below it. This sketch names the parts; the rest of this part goes through them one by one.</p>
+      <div class="diagram">
+        <div class="pane">
+          <div class="blk wrapmark"><span class="mark">1</span>
+            <div class="cmd">git status <span>✓ 0 · 0.04 s</span></div>
+            <div class="out">On branch main
+nothing to commit, working tree clean</div>
+          </div>
+          <div class="blk fail">
+            <div class="cmd">make test <span class="bad">✕ 2 · 3.1 s</span></div>
+            <div class="out">FAIL  TestParser/quotes
+make: *** [test] Error 1</div>
+          </div>
+          <div class="blk live wrapmark"><span class="mark">2</span>
+            <div class="cmd">npm run dev <span class="caps"><i>Minimise</i><i>Stop</i><i>Kill</i></span></div>
+            <div class="out">  ➜  Local:   http://localhost:5173/
+  ➜  ready in 212 ms</div>
+          </div>
+          <div class="row wrapmark"><span class="mark">3</span>
+            <span class="pill run">python3 -m http.server</span>
+            <span class="pill run">:8080 → devbox</span>
+          </div>
+          <div class="row wrapmark"><span class="mark">4</span>
+            <span class="pill">~/projects/site</span><span class="pill g">main</span><span class="pill">base</span>
+          </div>
+          <div class="field wrapmark"><span class="mark">5</span>
+            <div class="row" style="margin-bottom:8px"><span class="chip done">checkout</span><span class="chip on">branch</span><span class="chip">paths…</span></div>
+            <div class="line"><b>git</b> checkout fea<u>ture/login</u></div>
+            <div class="says wrapmark"><span class="mark" style="left:auto;right:0;top:-4px">6</span>/usr/bin/git · The branch to switch to</div>
+          </div>
+        </div>
+        <div class="legend">
+          <div><span class="mark">1</span><span><b>Finished block</b><span>One card per command: status, time, selectable text.</span></span></div>
+          <div><span class="mark">2</span><span><b>Running command</b><span>A live terminal that has the keyboard until it ends.</span></span></div>
+          <div><span class="mark">3</span><span><b>Minimised programs and forwards</b><span>Things that only need to keep running.</span></span></div>
+          <div><span class="mark">4</span><span><b>Status pills</b><span>Folder, git branch, conda environment: set by plugins.</span></span></div>
+          <div><span class="mark">5</span><span><b>The prompt</b><span>A Mac text field, with argument chips and a grey suggestion.</span></span></div>
+          <div><span class="mark">6</span><span><b>What will run</b><span>The program's path, or why the line can't run.</span></span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="prompt">
+      <h3>The prompt</h3>
+      <p>The command line is a real macOS text field. Selecting with the mouse, <kbd>⌥</kbd>/<kbd>⌘</kbd> with the arrows, undo, Look Up, dictation and input methods work as they do in every other app.</p>
+      <figure class="media"><video src="../media/prompt.mp4" poster="../media/prompt.jpg" width="1680" height="1200" autoplay muted loop playsinline preload="metadata" aria-label="Typing commands in Swiftty: a mistyped name is flagged, git branches are completed, a pipe is handed to zsh"></video></figure>
+      <ul>
+        <li><strong>It says what will run, before you run it.</strong> As you type, the command is coloured and a line under it reads the program's full path, “Change folder”, “Runs in zsh: a pipe”, or in red “No program called gti”. A line that can't run stays in the prompt instead of printing an error.</li>
+        <li><strong>Argument chips.</strong> A command's arguments appear above the line as chips: filled-in ones show their value, the one you are on is lit with a line saying what it is, the ones to come are outlined.</li>
+        <li><strong>Completions as you type.</strong> After a command, matching files, folders, subcommands and branches appear in a native list. <kbd>Tab</kbd> moves through it, <kbd>Return</kbd> takes the selected row, and <kbd>Return</kbd> with nothing selected runs the line.</li>
+        <li><strong>Suggestions from history.</strong> A grey continuation comes from commands you ran on that machine; <kbd>→</kbd> accepts it. <kbd>↑</kbd> opens your older commands in the same list completions use.</li>
+        <li><strong>History per host.</strong> Each machine keeps its own history between launches, so a server never suggests a command you ran on your Mac. Swiftty does not read zsh's or bash's history files.</li>
+        <li><strong>Pick what a name means.</strong> When a name is an alias, one of Swiftty's own commands and a program at once (or there are two <code>python3</code> on your <code>PATH</code>), the prompt shows which will run and <kbd>⌥</kbd> <kbd>Tab</kbd> switches to the next. The choice stays for the tab.</li>
+        <li><strong>Several lines.</strong> <kbd>⇧</kbd> <kbd>Return</kbd> adds a line; a long command scrolls inside the prompt. What you typed, the caret and undo survive switching tabs.</li>
+      </ul>
+    </section>
+
+    <section id="language">
+      <h3>How a line runs</h3>
+      <p>Swiftty reads the line itself, finds the program and starts it. Its own command language is small on purpose; anything beyond it goes to zsh as a whole line, marked with a <strong>zsh</strong> badge.</p>
+      <div class="tablewrap"><table>
+        <tr><th>You type</th><th>What happens</th></tr>
+        <tr><td><code>git status</code></td><td class="wrap">The program starts directly, with its arguments.</td></tr>
+        <tr><td><code>"two words"</code> <code>'as is'</code> <code>a\ b</code></td><td class="wrap">Quotes and backslashes group words.</td></tr>
+        <tr><td><code>$HOME</code> <code>${NAME}</code> <code>$?</code> <code>~</code></td><td class="wrap">Variables, the last exit code and the home folder are filled in.</td></tr>
+        <tr><td><code>*.log</code> <code>file?.txt</code></td><td class="wrap">File names are matched.</td></tr>
+        <tr><td><code>NAME=value command</code></td><td class="wrap">The variable is set for that one command. <code>NAME=value</code> alone sets it for the tab.</td></tr>
+        <tr><td><code>cd</code> <code>export</code> <code>unset</code> <code>alias</code> <code>unalias</code> <code>clear</code> <code>exit</code></td><td class="wrap">Swiftty does these itself and answers in one line. A folder's path by itself goes there.</td></tr>
+        <tr><td><code>edit</code> <code>view</code> <code>browse</code></td><td class="wrap">Open Swiftty's editor, viewer and file browser (see <a href="#files">Files</a>).</td></tr>
+        <tr><td><code>ssh you@devbox</code></td><td class="wrap">Opens a tab of Swiftty's own on that host (see <a href="#hosts">Other machines</a>).</td></tr>
+        <tr><td><code>ll</code> <code>gst</code></td><td class="wrap">Your aliases are expanded.</td></tr>
+        <tr><td><code>ls | wc -l</code> <code>a &amp;&amp; b</code> <code>cmd &gt; file</code> <code>$(…)</code> <code>for …</code></td><td class="wrap">The whole line runs in zsh (bash where there is no zsh).</td></tr>
+      </table></div>
+      <p>A line handed to zsh starts with the tab's folder, variables and aliases, and when it ends, zsh's folder and variables come back. So <code>cd build &amp;&amp; export CC=clang</code> changes the tab as you would expect. <kbd>⌘</kbd> <kbd>Return</kbd> runs any line that way. That zsh starts bare: it reads none of its own startup files.</p>
+      <p><a href="#decide">Try a line yourself</a> in the second part to see which way it goes.</p>
+    </section>
+
+    <section id="blocks">
+      <h3>Command blocks</h3>
+      <ul>
+        <li><strong>A card per command</strong>, with its exit status and how long it took. A failed command is outlined in red.</li>
+        <li><strong>Output is native text.</strong> Select it, copy it, drag it out; it re-wraps when the window changes width.</li>
+        <li><strong>Long output stays manageable.</strong> A block shows the end of a long output (the last 300 lines). <strong>Show All</strong> (<kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> for the last command) opens all of it, up to 50,000 lines, in a scrolling view with Find.</li>
+        <li><strong>A menu on every block.</strong> The ••• button, or a right click, copies the command or its output, finds in the output (<kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> for the last one), shows all of it, or runs it again.</li>
+        <li><strong>Links.</strong> A web address in output opens in your browser on a click, also while the program is still running.</li>
+        <li><strong><kbd>⌘</kbd> <kbd>K</kbd></strong> clears the blocks.</li>
+      </ul>
+    </section>
+
+    <section id="programs">
+      <h3>Running programs</h3>
+      <ul>
+        <li><strong>The running command has the keyboard.</strong> Start <code>python3</code> and you are typing into it at once.</li>
+        <li><strong>Full-screen programs</strong> like <code>vim</code>, <code>htop</code> and <code>less</code> take over the pane with a GPU-drawn terminal, powered by Ghostty's terminal engine, and give it back when they exit.</li>
+        <li><strong>Stop and Kill.</strong> <kbd>⌃</kbd> <kbd>C</kbd> or <kbd>⌘</kbd> <kbd>.</kbd> asks the program to end; <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>.</kbd> ends it at once. Both are buttons on the block too.</li>
+        <li><strong>Minimise.</strong> A web server or anything that only has to keep running becomes a chip above the prompt with <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>M</kbd>, and the prompt is free again. A click on the chip shows its terminal; <strong>Restore</strong> makes it the tab's running command again. Chips turn green or red when their program ends and can be renamed.</li>
+        <li><strong>Variables as a list.</strong> <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> shows the tab's environment in a filterable list; <kbd>Return</kbd> puts one in the prompt to edit.</li>
+        <li><strong>Programs belong to their tab.</strong> Closing a tab, a window or Swiftty ends them, and Swiftty asks first while something is still running.</li>
+      </ul>
+      <figure class="media"><img src="../media/vim.png" width="2240" height="1600" loading="lazy" alt="vim running full screen in a tab"><figcaption>A full-screen program gets the whole pane and a real terminal.</figcaption></figure>
+    </section>
+
+    <section id="files">
+      <h3>Files, without leaving the tab</h3>
+      <figure class="media"><video src="../media/files.mp4" poster="../media/files.jpg" width="1680" height="1200" autoplay muted loop playsinline preload="metadata" aria-label="Browsing folders from the folder pill, opening a CSV file as a table and a Markdown file as a page"></video></figure>
+      <ul>
+        <li><strong><code>browse</code></strong> (or a click on the folder pill) opens a small Finder in the pane's place: folders first, type to select, <kbd>Tab</kbd> through the rows, <kbd>⌘</kbd> <kbd>↑</kbd> to go up, the path along the bottom. The shell stays where it is until <strong>Go Here</strong> (<kbd>⌥</kbd> <kbd>Return</kbd>).</li>
+        <li><strong><code>view file</code></strong> shows a file as itself: images, film and sound, PDFs and office documents; Markdown as a formatted page; CSV as a table you can sort; other text as text.</li>
+        <li><strong><code>edit file</code></strong> opens a plain text editor: <kbd>⌘</kbd> <kbd>S</kbd> saves, <kbd>⌘</kbd> <kbd>F</kbd> finds, <kbd>Esc</kbd> closes. A file that isn't there yet is made when you save.</li>
+        <li><strong>Beside your terminal.</strong> A file takes the pane's place until you close it, so in a split it stays up next to the shell. <kbd>⇧</kbd> <kbd>Return</kbd> in the browser opens a file in a split of its own.</li>
+        <li><strong>On servers too.</strong> All three work in a tab on another machine; the file is brought over through the tab's connection.</li>
+      </ul>
+      <div class="pics">
+        <figure class="media"><img src="../media/markdown.png" width="2240" height="1600" loading="lazy" alt="A Markdown file shown as a formatted page"><figcaption>Markdown as a page</figcaption></figure>
+        <figure class="media"><img src="../media/csv.png" width="2240" height="1600" loading="lazy" alt="A CSV file shown as a table"><figcaption>CSV as a table you can sort</figcaption></figure>
+      </div>
+    </section>
+
+    <section id="windows">
+      <h3>Tabs, panes and windows</h3>
+      <ul>
+        <li><strong>Tabs along the top and in the sidebar.</strong> The sidebar groups tabs by machine. Either can be hidden.</li>
+        <li><strong>Rename and icon.</strong> Double-click a tab (or <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>R</kbd>) to rename it; its right-click menu gives it an icon.</li>
+        <li><strong>Drag tabs</strong> to reorder them among their machine's tabs, or into another window: the tab moves with everything running in it.</li>
+        <li><strong>Splits.</strong> <kbd>⌘</kbd> <kbd>D</kbd> puts another shell to the right, <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>D</kbd> below, with <kbd>⌥</kbd> to the left or above; each pane can be split again. <kbd>⌥</kbd> <kbd>⌘</kbd> + arrow goes to the pane on that side, <kbd>⌃</kbd> <kbd>⌘</kbd> + arrow moves the divider (or drag it; a double click centres it).</li>
+        <li><strong><kbd>⌘</kbd> <kbd>W</kbd></strong> closes what is in front: an open file, then the pane, then the tab.</li>
+        <li><strong>A right click in a pane</strong> splits it to any side, shows its variables, clears it or closes it.</li>
+      </ul>
+    </section>
+
+    <section id="hosts">
+      <h3>Other machines</h3>
+      <p>Tabs can run on other machines over ssh, with your keys and your <code>~/.ssh/config</code>. With Swiftty's small backend on the server, a tab there has the same prompt, blocks, completions and plugins as one on your Mac.</p>
+      <figure class="media"><video src="../media/remote.mp4" poster="../media/remote.jpg" width="1680" height="1200" autoplay muted loop playsinline preload="metadata" aria-label="Opening a tab on a server: picking the host, installing the backend, running commands in blocks"></video></figure>
+      <ul>
+        <li><strong>Swiftty's own list of hosts.</strong> <strong>Add Host…</strong> offers the entries of your ssh config, or takes <code>you@devbox</code> (or <code>you@devbox:2222</code>) and writes its entry into <code>~/.ssh/swiftty_config</code>, which your config includes by one line. An alias that is only there for git stays out of the list.</li>
+        <li><strong>Password only?</strong> Give the password once: Swiftty makes a key for that host, installs it there and names it in the host's entry. A server this Mac has not seen is shown with its key's fingerprint first.</li>
+        <li><strong>Connect Once…</strong> opens a tab on a host without adding it anywhere.</li>
+        <li><strong><kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd></strong> picks the machine for a new tab; so does the <strong>+</strong> beside a machine in the sidebar. Typing <code>ssh you@devbox</code> opens the same sheet (<kbd>⇧</kbd> <kbd>Return</kbd> runs the plain ssh program instead).</li>
+        <li><strong>First tab on a host:</strong> ssh connects in the tab, so passwords, passphrases and host-key questions work as always. Then Swiftty asks whether it may install its backend: one file of about 3 MB in <code>~/.local/share/swiftty/</code>. Nothing keeps running when no tab uses it, and deleting the folder removes it.</li>
+        <li><strong>If you decline</strong>, or the machine is not Linux or macOS on Intel or ARM, the tab is plain ssh with the server's own shell.</li>
+        <li><strong>A server's localhost in your browser.</strong> A click on a <code>localhost</code> link in a server tab offers to forward the port to this Mac, over the tab's own connection, without <code>ssh -L</code>. The forward is a chip above the prompt.</li>
+        <li><strong>When a host can't be reached</strong>, the tab says why in place of the prompt, including when macOS is keeping Swiftty off the local network.</li>
+      </ul>
+    </section>
+
+    <section id="startup">
+      <h3>The startup file</h3>
+      <p>A tab's <code>PATH</code>, variables and aliases come from <code>~/.swifttyrc</code> on the machine the tab is on, not from <code>.zshrc</code> or <code>.bashrc</code>. It is written in Swiftty's own command language, and no shell is started to read it:</p>
+<pre><code># a comment
+export PATH=/opt/homebrew/bin:~/bin:$PATH
+export EDITOR=nvim
+alias ll='ls -alF'
+unset SOMETHING</code></pre>
+      <p>On first launch Swiftty offers to bring your zsh or bash setup over: it starts that shell once, when you ask, writes what it set up as lines you can read, and saves them when you say so. <strong>Shell › Startup File…</strong> opens the file of the current tab's machine at any time.</p>
+    </section>
+
+    <section id="quick">
+      <h3>Quick Terminal, menu bar and login</h3>
+      <ul>
+        <li><strong>Quick Terminal.</strong> A global hotkey (<kbd>⌃</kbd> <kbd>`</kbd> unless you change it) shows a full-screen terminal on the display under your pointer, from any app. Its tabs keep running while it is hidden.</li>
+        <li><strong>In the menu bar.</strong> Swiftty keeps running after its last window closes, with a menu bar item for New Window, the Quick Terminal, Settings and Quit, so the hotkey always works. It can leave the Dock while no window is open.</li>
+        <li><strong>At login.</strong> Settings › General › When you log in: don't start, only the menu bar, or open a window.</li>
+        <li><strong>Updates.</strong> Swiftty checks for new versions and installs them; a What's New sheet says what changed. Releases are signed and notarized by Apple.</li>
+      </ul>
+    </section>
+
+    <section id="plugins">
+      <h3>Plugins</h3>
+      <p>Completions, argument chips and status pills come from plugins. A plugin is one small JavaScript file that works like an editor extension: it hears what happens in tabs, can run programs and read files on the tab's machine, and says what to show.</p>
+      <ul>
+        <li><strong>Nothing is built in.</strong> Even the folder pill, Git and Conda are plugins; a new install starts with those three.</li>
+        <li><strong>Settings › Plugins</strong> lists what is installed and what the <a href="https://github.com/HonzaKubita/swiftty-plugins">plugin repository</a> has besides (Homebrew, Cargo, Docker, make, npm, Python venv), with Install and Update.</li>
+        <li><strong>Your own:</strong> drop a <code>.js</code> file into the Plugins folder and click Reload. No rebuilding. <a href="#write">Writing a plugin</a> below explains how, and the repository's <code>AGENTS.md</code> is written so a coding agent can write one for you.</li>
+        <li><strong>Pills can act.</strong> A click on a pill can run a line in the tab; that is how the folder pill opens the file browser.</li>
+      </ul>
+    </section>
+
+    <section id="shortcuts">
+      <h3>Shortcuts</h3>
+      <p>These are the defaults. The ones that are menu commands can be changed in <strong>Settings › Shortcuts</strong>: click one and press the keys for it.</p>
+      <div class="tablewrap"><table>
+        <tr><th>Keys</th><th>Action</th></tr>
+        <tr><td><kbd>Return</kbd></td><td class="wrap">Run the line</td></tr>
+        <tr><td><kbd>⌘</kbd> <kbd>Return</kbd></td><td class="wrap">Run the line in zsh</td></tr>
+        <tr><td><kbd>⇧</kbd> <kbd>Return</kbd></td><td class="wrap">New line in the prompt</td></tr>
+        <tr><td><kbd>⌥</kbd> <kbd>Tab</kbd></td><td class="wrap">Use the next thing the command's name means</td></tr>
+        <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td class="wrap">Older commands, in a list</td></tr>
+        <tr><td><kbd>⌃</kbd> <kbd>C</kbd></td><td class="wrap">Stop the running command (or clear the prompt)</td></tr>
+        <tr><td><kbd>⌘</kbd> <kbd>.</kbd> / <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>.</kbd></td><td class="wrap">Stop / kill the running program</td></tr>
+        <tr><td><kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>M</kbd></td><td class="wrap">Minimise the running program</td></tr>
+        <tr><td><kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd></td><td class="wrap">Show the tab's variables</td></tr>
+        <tr><td><kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd></td><td class="wrap">Show all of the last command's output</td></tr>
+        <tr><td><kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd></td><td class="wrap">Find in the last output</td></tr>
+        <tr><td><kbd>⌘</kbd> <kbd>K</kbd></td><td class="wrap">Clear the blocks</td></tr>
+        <tr><td><kbd>⌘</kbd> <kbd>T</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>T</kbd></td><td class="wrap">New tab / new tab on a machine you pick</td></tr>
+        <tr><td><kbd>⌘</kbd> <kbd>N</kbd></td><td class="wrap">New window</td></tr>
+        <tr><td><kbd>⌘</kbd> <kbd>W</kbd></td><td class="wrap">Close what is in front: a file, then the pane, then the tab</td></tr>
+        <tr><td><kbd>⌘</kbd> <kbd>1</kbd> … <kbd>9</kbd></td><td class="wrap">Go to tab</td></tr>
+        <tr><td><kbd>⌃</kbd> <kbd>⇥</kbd> / <kbd>⌃</kbd> <kbd>⇧</kbd> <kbd>⇥</kbd></td><td class="wrap">Next / previous tab</td></tr>
+        <tr><td><kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>R</kbd></td><td class="wrap">Rename the tab</td></tr>
+        <tr><td><kbd>⌘</kbd> <kbd>D</kbd> / <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>D</kbd></td><td class="wrap">Split right / below (add <kbd>⌥</kbd> for left / above)</td></tr>
+        <tr><td><kbd>⌥</kbd> <kbd>⌘</kbd> + arrow</td><td class="wrap">Go to the pane on that side</td></tr>
+        <tr><td><kbd>⌃</kbd> <kbd>⌘</kbd> + arrow</td><td class="wrap">Move the divider that way</td></tr>
+        <tr><td><kbd>⌃</kbd> <kbd>`</kbd></td><td class="wrap">Quick Terminal</td></tr>
+        <tr><td><kbd>⌘</kbd> <kbd>,</kbd></td><td class="wrap">Settings</td></tr>
+      </table></div>
+    </section>
+
+    <section id="missing">
+      <h3>Not there yet</h3>
+      <ul>
+        <li>Shell functions (<code>nvm</code>, <code>conda activate</code>) are not known.</li>
+        <li>There is no <kbd>⌃</kbd> <kbd>Z</kbd> and no background jobs outside a zsh line.</li>
+        <li>A script without a <code>#!</code> line is not guessed to be a shell script: start it with <code>sh script</code>.</li>
+        <li>The block list has no scroll bar for now (scrolling itself works).</li>
+        <li>Swiftty needs macOS 26 on Apple silicon; servers can be Linux or macOS, Intel or ARM.</li>
+      </ul>
+      <p class="note">Swiftty is a personal experiment built in free time, and it is vibe-coded. It comes with no warranty, and it is not recommended as your main shell or for anything you depend on.</p>
+    </section>
+  </div>
+
+  <!-- ─────────────────────────────  Part two  ───────────────────────────── -->
+  <div class="part" id="built">
+    <div class="label">Part two</div>
+    <h2>How it is built</h2>
+    <p class="lede">Swiftty is two programs: an app that draws, and a backend that is the shell. Every section below says what a part does and then, in a box like the one that follows, why it is that way.</p>
+
+    <section id="idea">
+      <h3>The idea: a shell is two things in one</h3>
+      <p>zsh does two jobs. It has <strong>logic</strong> (find the program, keep the folder and the variables, start the command) and a <strong>text frontend</strong> (the prompt, completion menus, colours, all made of characters). A terminal app is only the window those characters land in.</p>
+      <div class="diagram">
+        <h5>Who draws the interface, and who runs the commands</h5>
+        <div class="stacks">
+          <div class="stack">
+            <h6>A classic terminal</h6>
+            <small>Terminal, iTerm, Ghostty with zsh inside.</small>
+            <div class="layer"><b>Window</b>The terminal app: a grid of characters.</div>
+            <div class="layer text zsh"><b>Interface</b>zsh, drawing prompt and completions with characters.</div>
+            <div class="layer zsh"><b>Logic</b>zsh.</div>
+          </div>
+          <div class="stack">
+            <h6>A native frontend over zsh</h6>
+            <small>Real controls on top, zsh still underneath.</small>
+            <div class="layer app"><b>Interface</b>Native controls.</div>
+            <div class="layer text"><b>Glue</b>Escape sequences and wrappers, to steer a shell that thinks it owns the screen.</div>
+            <div class="layer zsh"><b>Logic</b>zsh.</div>
+          </div>
+          <div class="stack">
+            <h6>Swiftty</h6>
+            <small>Both halves replaced, designed together.</small>
+            <div class="layer app"><b>Interface</b>The app: native macOS controls.</div>
+            <div class="layer"><b>Between them</b>Typed messages. No guessing from a stream of text.</div>
+            <div class="layer be"><b>Logic</b>The backend: Swiftty's own shell.</div>
+          </div>
+        </div>
+      </div>
+      <div class="why"><b class="tag">Why</b>
+        <p>An interface made of characters made sense when characters were all a screen could show. A native frontend on top of zsh fixes what you see, but it has to recover facts zsh already knows (where the prompt ends, whether a command failed, what the folder is) by parsing zsh's text output. When the interface and the logic are written together, the app simply asks.</p>
+        <p>The first versions of Swiftty were such a frontend over a real shell. The parts that kept breaking were all in the glue, which is what led to replacing the shell too.</p>
+      </div>
+    </section>
+
+    <section id="two">
+      <h3>Two programs</h3>
+      <div class="diagram">
+        <div class="scroll">
+        <svg viewBox="0 0 1000 420" role="img" aria-label="The app on the left, written in Swift, holds the prompt, the blocks, the terminal view, the terminal engine and the plugins. The backend on the right, written in Go, holds the shell state, the line reader, a pseudo-terminal per command, the bridge to zsh and file access. Between them, framed messages travel over the backend's standard input and output.">
+          <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#9a928a"/></marker></defs>
+          <rect class="app" x="10" y="10" width="370" height="400" rx="18"/>
+          <text class="h" x="32" y="42" fill="#d8481f">THE APP · SWIFT</text>
+          <g>
+            <rect class="box" x="30" y="58" width="330" height="56" rx="11"/><text class="t" x="46" y="82">Prompt</text><text class="s" x="46" y="101">A Mac text field (NSTextView)</text>
+            <rect class="box" x="30" y="124" width="330" height="56" rx="11"/><text class="t" x="46" y="148">Blocks</text><text class="s" x="46" y="167">Finished commands as native text</text>
+            <rect class="box" x="30" y="190" width="330" height="56" rx="11"/><text class="t" x="46" y="214">Terminal view</text><text class="s" x="46" y="233">A Metal grid for the running program</text>
+            <rect class="box" x="30" y="256" width="330" height="56" rx="11"/><text class="t" x="46" y="280">Terminal engine</text><text class="s" x="46" y="299">Ghostty's libghostty-vt, one per command</text>
+            <rect class="box" x="30" y="322" width="330" height="56" rx="11"/><text class="t" x="46" y="346">Plugins</text><text class="s" x="46" y="365">JavaScript files, run in JavaScriptCore</text>
+          </g>
+          <text class="s" x="500" y="60" text-anchor="middle">the backend's stdin and stdout</text>
+          <g stroke="#9a928a" stroke-width="2" fill="none">
+            <path d="M392 120H608" marker-end="url(#ah)"/>
+            <path d="M392 190H608" marker-end="url(#ah)"/>
+            <path d="M608 260H392" marker-end="url(#ah)"/>
+            <path d="M608 330H392" marker-end="url(#ah)"/>
+          </g>
+          <text class="m" x="500" y="110" text-anchor="middle">J  plan, run, list…</text>
+          <text class="m" x="500" y="180" text-anchor="middle">I  your typing</text>
+          <text class="m" x="500" y="250" text-anchor="middle">O  program output</text>
+          <text class="m" x="500" y="320" text-anchor="middle">J  answers, events</text>
+          <rect class="bek" x="620" y="10" width="370" height="400" rx="18"/>
+          <text class="h" x="642" y="42" fill="#2f7d6b">THE BACKEND · GO</text>
+          <g>
+            <rect class="box" x="640" y="58" width="330" height="56" rx="11"/><text class="t" x="656" y="82">Shell state</text><text class="s" x="656" y="101">The tab's folder, variables and aliases</text>
+            <rect class="box" x="640" y="124" width="330" height="56" rx="11"/><text class="t" x="656" y="148">Line reader</text><text class="s" x="656" y="167">Says how a line will run, then runs it</text>
+            <rect class="box" x="640" y="190" width="330" height="56" rx="11"/><text class="t" x="656" y="214">A pseudo-terminal per command</text><text class="s" x="656" y="233">The program is started directly on it</text>
+            <rect class="box" x="640" y="256" width="330" height="56" rx="11"/><text class="t" x="656" y="280">Bridge</text><text class="s" x="656" y="299">Hands a line to a bare zsh or bash</text>
+            <rect class="box" x="640" y="322" width="330" height="56" rx="11"/><text class="t" x="656" y="346">Files</text><text class="s" x="656" y="365">Lists, reads and writes files</text>
+          </g>
+        </svg>
+        </div>
+      </div>
+      <ul>
+        <li><strong>The app</strong> (Swift, in <code>Sources/</code>) draws everything and takes your typing. It knows nothing about how to find or start a program.</li>
+        <li><strong>The backend</strong> (Go, in <code>backend/</code>) is the shell. It has no interface at all: it reads messages on its standard input and writes messages on its standard output.</li>
+        <li><strong>There is no shell process behind a tab.</strong> The backend keeps the folder and the variables itself, as plain data.</li>
+      </ul>
+      <div class="why"><b class="tag">Why two programs, and not one app</b>
+        <p>Because the shell has to run <em>where the commands run</em>. On your Mac that could be inside the app. On a server it can't. With the shell as a separate program that only speaks over a pipe, the same backend runs as a child of the app here and at the far end of an ssh connection there, and the app can't tell the difference. Servers were the reason for the split from the first day.</p>
+      </div>
+      <div class="why"><b class="tag">Why Go for the backend</b>
+        <p>The backend must run on machines Swiftty has never seen: Linux and macOS, Intel and ARM. Go builds all four from one Mac with no extra toolchains, into a single file of about 3 MB with nothing to install beside it, and the backend uses only Go's standard library. A Swift backend would need the Swift runtime on every Linux server.</p>
+      </div>
+    </section>
+
+    <section id="life">
+      <h3>The life of a command</h3>
+      <p>What happens between typing <code>git status</code> and seeing its block:</p>
+      <div class="diagram">
+        <div class="seq">
+          <div class="head a">App</div><div class="head mid">over the pipe</div><div class="head b">Backend</div>
+
+          <div class="cell"><span class="n">1</span>You type <b>git st</b> in the text field.</div>
+          <div class="wire r">plan "git st"</div>
+          <div class="cell">Reads the line without running it. Finds <code>/usr/bin/git</code> on the tab's <code>PATH</code>.</div>
+
+          <div class="cell"><span class="n">2</span>Colours the command and shows the path under it. Plugins add completions and chips.</div>
+          <div class="wire l">plan: run, path, spans</div>
+          <div class="cell none"></div>
+
+          <div class="cell"><span class="n">3</span>You press Return. A new terminal engine is made for this command.</div>
+          <div class="wire r">run + size in cells</div>
+          <div class="cell">Opens a pseudo-terminal and starts <code>git</code> on it directly, with the tab's folder and variables.</div>
+
+          <div class="cell"><span class="n">4</span>The engine turns the bytes into a grid; the Metal view draws it as the live block.</div>
+          <div class="wire l">O frames: output</div>
+          <div class="cell">Passes on everything the program prints, as it comes.</div>
+
+          <div class="cell"><span class="n">5</span>Keys you press go to the program, encoded by the engine.</div>
+          <div class="wire r">I frames: typing</div>
+          <div class="cell">Writes them into the pseudo-terminal.</div>
+
+          <div class="cell"><span class="n">6</span>Reads the engine's contents out as styled text. The live block becomes a native card.</div>
+          <div class="wire l">ended: code 0</div>
+          <div class="cell">The program has exited. Reports the exit code and the tab's state.</div>
+        </div>
+      </div>
+      <div class="why"><b class="tag">Why the prompt asks before it runs</b>
+        <p>Step 1 is what a text shell can't do. Because the backend can plan a line without running it, the prompt can tell you a name is mistyped while the line is still in front of you, instead of printing “command not found” after the fact. The same answer carries the spans to colour, so the app has no parser of its own: the line is read in exactly one place, by the code that will run it.</p>
+      </div>
+    </section>
+
+    <section id="decide">
+      <h3>Own language, or zsh</h3>
+      <p>The backend's reader goes through a line word by word. Plain words, quotes, <code>$NAME</code>, <code>~</code>, <code>*</code> and <code>?</code> it handles itself. The moment it meets something only a real shell understands, it stops and marks the <em>whole line</em> for zsh, with the reason. Try it:</p>
+      <div class="diagram try">
+        <h5>How would this line run? (a simplified copy of the backend's rules)</h5>
+        <input id="line" type="text" value="git commit -m &quot;first try&quot;" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="A command line to try">
+        <div class="ex" id="examples"></div>
+        <div class="verdict" id="verdict" aria-live="polite"></div>
+      </div>
+      <div class="why"><b class="tag">Why a small language, and zsh for the rest</b>
+        <p>Most lines typed at a prompt are a program and its arguments. Those are the lines where a native interface helps (what will run, what each argument is), so those are the ones Swiftty reads itself. Pipes, loops and redirection are a real programming language; writing a second, slightly different zsh would be years of work to end up with something worse. So Swiftty doesn't pretend: it says “Runs in zsh” and hands the line over whole.</p>
+        <p>The first prototype was told to keep it simple, with no pipes or <code>&amp;&amp;</code>, plus an easy way to run a line in zsh with Swiftty's environment. That shape stayed.</p>
+      </div>
+
+      <h4>The bridge: what goes in comes back</h4>
+      <div class="diagram">
+        <div class="seq">
+          <div class="head b">Backend</div><div class="head mid">one process, one line</div><div class="head" style="background:var(--zsh-soft);color:var(--zsh)">zsh (bare)</div>
+          <div class="cell">The tab's <b>folder, variables, aliases</b>, and the line <code>cd build &amp;&amp; export CC=clang</code></div>
+          <div class="wire r">start</div>
+          <div class="cell">Starts without reading <code>.zshrc</code>. Runs the line on the command's pseudo-terminal.</div>
+          <div class="cell">The tab is now in <code>build</code>, with <code>CC=clang</code>.</div>
+          <div class="wire l">folder + variables</div>
+          <div class="cell">On exit, reports where it ended up and what it set.</div>
+        </div>
+      </div>
+      <div class="why"><b class="tag">Why zsh starts bare</b>
+        <p>Swiftty is meant to replace zsh, so it uses it as little as possible. If the bridge read your <code>.zshrc</code>, the tab would have two sources of truth for <code>PATH</code> and aliases, and every piped line would pay for your whole shell setup. Started bare, zsh is only an interpreter for one line; everything it knows comes from the tab, and everything it changes goes back to the tab.</p>
+      </div>
+      <div class="why"><b class="tag">Why quoting never changes what runs</b>
+        <p>In a shell, <code>\ls</code> or <code>'ls'</code> is a trick to skip an alias. In Swiftty a name can mean an alias, one of Swiftty's own commands, or any program of that name on the <code>PATH</code>, and the prompt shows which. <kbd>⌥</kbd> <kbd>Tab</kbd> moves to the next meaning, visibly, instead of a quoting rule you have to remember.</p>
+      </div>
+    </section>
+
+    <section id="terminals">
+      <h3>A terminal per command</h3>
+      <p>Programs don't print plain text. They print bytes for a terminal: colours, cursor movements, “clear this line”. Something has to interpret those, and that is the terminal engine (Ghostty's <code>libghostty-vt</code>). Swiftty makes a fresh engine for every command.</p>
+      <div class="diagram">
+        <div class="versus">
+          <div>
+            <h6>One shared terminal, cut into blocks</h6>
+            <small>How terminals with blocks usually work, and how Swiftty first did.</small>
+            <div class="tty"><i>⟦mark: command starts⟧</i>
+$ git status
+On branch main
+<i>⟦mark: command ended, code 0⟧</i>
+<i>⟦mark: command starts⟧</i>
+$ some-tool
+…leaves colours on, cursor hidden…
+<i>⟦mark: command ended⟧</i>
+$ next command inherits the mess</div>
+          </div>
+          <div>
+            <h6>Swiftty: one engine each</h6>
+            <small>Created when the command starts, read out as text when it ends.</small>
+            <div class="tty">git status
+On branch main</div>
+            <div class="arrow">↓ read out as styled text → a native card</div>
+            <div class="tty">some-tool
+…leaves colours on, cursor hidden…</div>
+            <div class="arrow">↓ thrown away with its state</div>
+            <div class="tty">next command: a clean terminal</div>
+          </div>
+        </div>
+      </div>
+      <div class="why"><b class="tag">Why</b>
+        <p>With one shared terminal, finding where a command's output starts and ends means writing invisible marks into the stream and hoping no program disturbs them. That design came from the time a shell lived in the terminal, and it needed workarounds: for programs that left the terminal in an odd state, and for very long output that scrolled its own start mark away and ended up as an empty block.</p>
+        <p>Since the backend starts every program itself, it knows exactly when each one begins and ends. So each command gets its own engine, and nothing one program does to its terminal reaches the next. The engine keeps up to 50,000 lines, which is what Show All reads from.</p>
+      </div>
+
+      <h4>Three ways a command is shown</h4>
+      <div class="tablewrap"><table>
+        <tr><th>State</th><th>Drawn by</th><th>Why that way</th></tr>
+        <tr><td>Running</td><td class="wrap">The Metal grid, sized to what the program has printed so far</td><td class="wrap">A running program may move the cursor and redraw (progress bars), so it needs a real terminal. The block is as tall as everything on screen, so going back up to rewrite lines doesn't make it jump.</td></tr>
+        <tr><td>Full screen</td><td class="wrap">The Metal grid, filling the pane</td><td class="wrap">When a program switches to the terminal's alternate screen (<code>vim</code>, <code>htop</code>, <code>less</code>), the engine reports it and the pane hands over all its space and the prompt disappears.</td></tr>
+        <tr><td>Finished</td><td class="wrap">A native text view inside a card</td><td class="wrap">Finished output never changes again, so it doesn't need a terminal. As ordinary text it selects, copies, drags, searches and re-wraps like text anywhere on a Mac.</td></tr>
+      </table></div>
+      <div class="why"><b class="tag">Why the terminal engine is not Swiftty's own</b>
+        <p>Replacing the shell doesn't remove the need for a terminal emulator: the programs you run still talk to one. Getting that right for <code>vim</code> and friends is a large, solved problem, and Ghostty's engine solves it well. Swiftty uses the engine for state and key encoding, and draws the grid itself with Metal.</p>
+      </div>
+    </section>
+
+    <section id="protocol">
+      <h3>The protocol</h3>
+      <p>The app and a backend talk in <strong>frames</strong> over the backend's standard input and output. Every frame has the same nine-byte head:</p>
+      <div class="diagram">
+        <div class="frame">
+          <div class="k">J<small>kind · 1 byte</small></div>
+          <div class="t4">00 00 00 02<small>tab · 4 bytes</small></div>
+          <div class="t4">00 00 00 25<small>length · 4 bytes</small></div>
+          <div class="p">{"op":"plan","id":41,"text":"git st"}<small>payload · as long as the length says</small></div>
+        </div>
+        <div class="kinds">
+          <div><b>J</b>JSON<span>Requests carry an <code>id</code>, answers a <code>re</code>, events an <code>ev</code>.</span></div>
+          <div><b>O</b>Output<span>What the running program printed. Backend → app.</span></div>
+          <div><b>I</b>Input<span>What you typed for the program. App → backend.</span></div>
+          <div><b>B</b>Bytes<span>A stretch of a file, for <code>view</code> and <code>edit</code>.</span></div>
+        </div>
+      </div>
+      <ul>
+        <li><strong>The stream starts with a magic line</strong>, <code>\0SWIFTTY-BACKEND 3\n</code>. The app throws away everything before it.</li>
+        <li><strong>Every request with an <code>id</code> is answered</strong>, also one that can't be carried out: the answer is then <code>"refused"</code> with the reason.</li>
+        <li><strong>A frame that makes no sense ends the backend.</strong> If the two ends disagree on where frames start, nothing after that can be trusted, so the backend ends what runs in its tabs and exits.</li>
+        <li><strong>When the backend's input closes, it cleans up and exits.</strong> Programs get a moment to end, then are killed. Nothing stays behind.</li>
+      </ul>
+      <div class="why"><b class="tag">Why raw bytes beside JSON</b>
+        <p>Questions and answers are rare and structured, so they are JSON: readable in a log and easy to extend. Program output and typing are constant and opaque, so they travel as they are, with no escaping or encoding. The tab number in every head is what lets many tabs share one stream.</p>
+      </div>
+      <div class="why"><b class="tag">Why the magic line</b>
+        <p>On a server the backend is started through your login shell, and login files like to print things: a greeting, a warning, the weather. Skipping to the magic line means none of that can corrupt the stream. The number in it is the protocol version, and the backend is installed on servers under that name, so an app and a backend that disagree never talk.</p>
+      </div>
+    </section>
+
+    <section id="servers">
+      <h3>Servers</h3>
+      <p>Swiftty implements no ssh of its own. It runs the system's <code>ssh</code> and uses the remote command's input and output as its pipe. No port is opened and nothing listens on the server.</p>
+      <div class="diagram">
+        <h5>Opening the first tab on a host</h5>
+        <div class="seq">
+          <div class="head a">This Mac</div><div class="head mid">ssh</div><div class="head b">The server</div>
+
+          <div class="cell"><span class="n">1</span>The tab runs <code>ssh</code> on a local pseudo-terminal, so password and host-key questions appear in the tab.</div>
+          <div class="wire r">connect, authenticate</div>
+          <div class="cell">OpenSSH does all of it, with your keys and config.</div>
+
+          <div class="cell"><span class="n">2</span>The connection is kept open as a shared one. Later ssh commands ride on it without asking again.</div>
+          <div class="wire quiet"></div>
+          <div class="cell none"></div>
+
+          <div class="cell"><span class="n">3</span>Reads the answer and decides: supported? already installed? the same build?</div>
+          <div class="wire l">system, CPU, backend's SHA-256</div>
+          <div class="cell">A tiny script prints what the machine is, wrapped in an invisible escape sequence.</div>
+
+          <div class="cell"><span class="n">4</span>Asks you: install the backend? <b>Return</b> installs, <b>Esc</b> declines (plain ssh).</div>
+          <div class="wire r">one 3 MB file</div>
+          <div class="cell">Saved in <code>~/.local/share/swiftty/</code>. Nothing else is touched.</div>
+
+          <div class="cell"><span class="n">5</span>Starts the backend through ssh, without a terminal: a clean byte pipe.</div>
+          <div class="wire r">ssh -T host backend</div>
+          <div class="cell">The backend prints its magic line and waits for frames.</div>
+
+          <div class="cell"><span class="n">6</span>The tab switches to the server's backend. From here on it works like a local tab.</div>
+          <div class="wire l">state: folder, variables</div>
+          <div class="cell">Each command gets a pseudo-terminal <em>on the server</em>.</div>
+        </div>
+      </div>
+      <div class="why"><b class="tag">Why ssh, and only for connecting</b>
+        <p>ssh is how you already reach your servers: your keys, your config, your jump hosts and your security all keep working, and Swiftty never sees a credential it doesn't need. But ssh is used only to authenticate and carry bytes. Everything on top (tabs, completion, file transfer for <code>view</code>, port forwards) is Swiftty's own protocol, so it behaves the same everywhere.</p>
+      </div>
+      <div class="why"><b class="tag">Why install a backend, when ssh already gives you a shell</b>
+        <p>Because the shell ssh gives you is bash or zsh drawing with characters: the very thing Swiftty exists to replace. With the backend on the server, a remote tab gets the same prompt, blocks, plan-before-run and plugins as a local one. It is always asked first, it is one file in your home folder, and it only runs while a tab uses it.</p>
+      </div>
+
+      <h4>One connection per host</h4>
+      <div class="diagram">
+        <div class="scroll">
+        <svg viewBox="0 0 1000 330" role="img" aria-label="On this Mac, each tab has its own backend process. For a server, all tabs share a single ssh connection to one backend, which runs a pseudo-terminal for each command.">
+          <rect class="app" x="10" y="10" width="310" height="310" rx="18"/>
+          <text class="h" x="30" y="40" fill="#d8481f">SWIFTTY.APP</text>
+          <rect class="box" x="30" y="58" width="144" height="40" rx="10"/><text class="t" x="46" y="83">Mac tab</text>
+          <rect class="box" x="30" y="108" width="144" height="40" rx="10"/><text class="t" x="46" y="133">Mac tab</text>
+          <rect class="box" x="30" y="178" width="144" height="36" rx="10"/><text class="t" x="46" y="201">Server tab 1</text>
+          <rect class="box" x="30" y="222" width="144" height="36" rx="10"/><text class="t" x="46" y="245">Server tab 2</text>
+          <rect class="box" x="30" y="266" width="144" height="36" rx="10"/><text class="t" x="46" y="289">Server tab 3</text>
+          <rect class="bek" x="204" y="58" width="96" height="40" rx="10"/><text class="s" x="218" y="83">backend</text>
+          <rect class="bek" x="204" y="108" width="96" height="40" rx="10"/><text class="s" x="218" y="133">backend</text>
+          <g stroke="#9a928a" stroke-width="2" fill="none">
+            <path d="M174 78H204"/><path d="M174 128H204"/>
+            <path d="M174 196C220 196 230 240 280 240"/><path d="M174 240H280"/><path d="M174 284C220 284 230 240 280 240"/>
+          </g>
+          <text class="s" x="204" y="168">its own process</text>
+          <path d="M280 240H690" stroke="#2f7d6b" stroke-width="6" stroke-linecap="round"/>
+          <text class="t" x="500" y="222" text-anchor="middle">one ssh connection</text>
+          <text class="s" x="500" y="264" text-anchor="middle">every frame carries its tab's number</text>
+          <rect class="bek" x="690" y="130" width="300" height="190" rx="18"/>
+          <text class="h" x="710" y="160" fill="#2f7d6b">THE SERVER</text>
+          <rect class="box" x="710" y="174" width="110" height="130" rx="10"/><text class="t" x="724" y="232">one</text><text class="t" x="724" y="252">backend</text>
+          <rect class="box" x="842" y="174" width="134" height="36" rx="10"/><text class="s" x="854" y="197">pty → program</text>
+          <rect class="box" x="842" y="221" width="134" height="36" rx="10"/><text class="s" x="854" y="244">pty → program</text>
+          <rect class="box" x="842" y="268" width="134" height="36" rx="10"/><text class="s" x="854" y="291">pty → program</text>
+          <g stroke="#9a928a" stroke-width="2"><path d="M820 192H842"/><path d="M820 239H842"/><path d="M820 286H842"/></g>
+        </svg>
+        </div>
+      </div>
+      <div class="why"><b class="tag">Why pool the tabs</b>
+        <p>At first every tab had its own ssh session. An ssh server allows only a few sessions per connection (ten by default), and each new one costs a round of setup. With one backend serving every tab on its machine, a second tab on a connected host just picks a new number on the existing stream: it opens at once, and there is no limit of ten.</p>
+        <p>On this Mac it is the other way round on purpose: each tab has its own backend process, because processes are free here and a crash then takes one tab, not all of them.</p>
+      </div>
+      <div class="why"><b class="tag">Why port forwards don't use <code>ssh -L</code></b>
+        <p>A forward is just more bytes for the link that already exists: the app listens on this Mac and asks the server's backend to dial the port there. That keeps forwards tied to their tab (they end with it), needs no second ssh process, and works the same whatever the ssh setup is.</p>
+      </div>
+    </section>
+
+    <section id="environment">
+      <h3>Where a tab's variables come from</h3>
+      <div class="diagram">
+        <div class="layers">
+          <div><b>The machine's own settings</b><span><code>/etc/paths</code> and <code>/etc/paths.d</code> on a Mac, <code>/etc/environment</code> on Linux. Read as files.</span></div>
+          <div><b>~/.swifttyrc</b><span>Your <code>export</code>, <code>alias</code> and <code>unset</code> lines, read by the backend itself.</span></div>
+          <div><b>What you change in the tab</b><span><code>export</code>, <code>cd</code>, and whatever a zsh line brings back.</span></div>
+          <div><b>NAME=value command</b><span>For that one command only.</span></div>
+        </div>
+      </div>
+      <p>No shell is started for any of these layers. The file lives on the machine the tab is on, so a server has its own.</p>
+      <div class="why"><b class="tag">Why not just read .zshrc</b>
+        <p>An earlier version did: it ran your login shell once per tab to learn the environment. That kept Swiftty dependent on the shell it replaces, and on whatever your startup files happen to do. A startup file in Swiftty's own small language needs no other program to read it, means the same on every machine, and has no way to do something surprising. Your old setup isn't lost: the migration runs zsh or bash once, on request, and shows you the resulting lines before saving anything.</p>
+      </div>
+      <div class="why"><b class="tag">Why a script without <code>#!</code> is refused</b>
+        <p>Shells quietly run such a file as a shell script. Swiftty is not a shell-script interpreter, and guessing would mean handing files to <code>sh</code> behind your back. It tells you instead, and <code>sh script</code> says what you mean.</p>
+      </div>
+    </section>
+
+    <section id="plugins-built">
+      <h3>How plugins run</h3>
+      <div class="diagram">
+        <div class="seq">
+          <div class="head a">App</div><div class="head mid">plugin.js, in JavaScriptCore</div><div class="head b">Backend, on the tab's machine</div>
+          <div class="cell">Something happens in a tab: it opens, changes folder, a command ends, the prompt is back.</div>
+          <div class="wire r">swiftty.on("prompt", …)</div>
+          <div class="cell none"></div>
+          <div class="cell none"></div>
+          <div class="wire r">tab.run("git", "branch")</div>
+          <div class="cell">Runs the program or reads the file there, and answers.</div>
+          <div class="cell">Shows the pills. Uses the plugin's command tree for completions and argument chips.</div>
+          <div class="wire l">tab.setPills([…])</div>
+          <div class="cell none"></div>
+        </div>
+      </div>
+      <ul>
+        <li>Plugins run inside the app, in JavaScriptCore. They never run on the server.</li>
+        <li>Everything a plugin does to a tab's machine (<code>tab.run</code>, <code>tab.read</code>, <code>tab.write</code>, <code>tab.list</code>) goes through that tab's backend. So the Git plugin shows the branch on a server without knowing it is on a server.</li>
+        <li>A plugin also declares <code>commands</code>: subcommands, options and what each argument is. The completion engine and the chips read from that.</li>
+      </ul>
+      <div class="why"><b class="tag">Why JavaScript files, and nothing built in</b>
+        <p>Plugins went through three designs. First they were compiled into the app, which meant nobody could add one without rebuilding. Then JSON files with small <code>sh</code> snippets, which were easy to add but could only do what the format foresaw, and leaned on a shell again. The goal became “as flexible as an editor's extensions”: powerful enough that the built-in ones need no special treatment. So Git, Conda and even the folder pill are ordinary plugins from the same repository as everyone else's, which proves the API is sufficient.</p>
+        <p>JavaScript, because JavaScriptCore ships with macOS (nothing to bundle), nearly everyone can read it, and there is a <code>swiftty.d.ts</code> for writing plugins in TypeScript.</p>
+      </div>
+    </section>
+
+    <section id="map">
+      <h3>Map of the code</h3>
+      <div class="tablewrap"><table>
+        <tr><th>Where</th><th>What</th></tr>
+        <tr><td><code>Sources/TerminalKit/</code></td><td class="wrap">The terminal: the engine around libghostty-vt, the Metal renderer and glyph atlas, key encoding, reading a terminal out as styled text.</td></tr>
+        <tr><td><code>Sources/Swiftty/</code></td><td class="wrap">The app: windows, tabs and panes, the prompt, blocks, viewer, file browser, hosts, settings, Quick Terminal.</td></tr>
+        <tr><td><code>Sources/Swiftty/Backend/</code></td><td class="wrap">The app's end of the protocol: one link per backend process, one connection per tab on it.</td></tr>
+        <tr><td><code>Sources/Swiftty/Completion/</code></td><td class="wrap">The completion engine, per-host history, file listing through the backend.</td></tr>
+        <tr><td><code>Sources/Swiftty/Plugins/</code></td><td class="wrap">Loading plugins, the JavaScript API, the repository catalogue.</td></tr>
+        <tr><td><code>backend/</code></td><td class="wrap">The Go backend: <code>main.go</code> (frames and tabs), <code>shell.go</code> (reading and planning a line), <code>pty.go</code>, <code>bridge.go</code> (zsh and bash), <code>env.go</code> (variables and the startup file), <code>files.go</code>, <code>forward.go</code>.</td></tr>
+        <tr><td><code>scripts/</code></td><td class="wrap">Building Ghostty's engine and the backend for four platforms, bundling, signing, the disk image, releasing.</td></tr>
+        <tr><td><code>Tests/</code>, <code>backend/*_test.go</code></td><td class="wrap">Tests for both halves. A debug build can also be driven by a script of steps, which is how the interface is tested without a person.</td></tr>
+        <tr><td><a href="https://github.com/HonzaKubita/swiftty-plugins">swiftty-plugins</a></td><td class="wrap">A separate repository: every plugin, the index the app reads, and the type definitions.</td></tr>
+      </table></div>
+      <h4>Building from source</h4>
+      <p>You need Xcode, <a href="https://ziglang.org">Zig</a> (for Ghostty's engine) and <a href="https://go.dev">Go</a> (for the backend):</p>
+<pre><code>brew install zig go
+scripts/build-ghostty.sh     # once: fetches and builds libghostty-vt
+scripts/bundle.sh release    # builds the backend and the app into build/Swiftty.app</code></pre>
+    </section>
+
+  </div>
+
+  <!-- ─────────────────────────────  Part three  ───────────────────────────── -->
+  <div class="part" id="write">
+    <div class="label">Part three</div>
+    <h2>Writing a plugin</h2>
+    <p class="lede">A plugin teaches Swiftty about one tool. It is one JavaScript file that works like an editor extension: it subscribes to what happens in tabs and says what it wants shown.</p>
+
+    <section id="p-start">
+      <h3>Getting started</h3>
+      <ol>
+        <li>Open <strong>Settings › Plugins</strong> and click <strong>Open Plugins Folder</strong> (<code>~/Library/Application Support/Swiftty/Plugins</code>).</li>
+        <li>Put a <code>.js</code> file there. <strong>Add Example</strong> writes <code>example.js</code>, a small working plugin to start from.</li>
+        <li>Click <strong>Reload</strong>. It works at once, in every open tab. No rebuilding.</li>
+      </ol>
+      <p>A whole plugin, which shows a pill in npm projects and completes <code>npm run</code> with the project's scripts:</p>
+<pre><code>swiftty.plugin({
+  id: "npm",                       // lowercase letters, digits, - or _; the file is &lt;id&gt;.js
+  name: "npm",
+  summary: "Shows when a folder is an npm project and completes its scripts.",
+  symbol: "shippingbox",           // an SF Symbol
+
+  activate() {
+    swiftty.on("prompt", async tab =&gt; {
+      const text = await tab.read("package.json");
+      const project = text ? JSON.parse(text) : null;
+      tab.scripts = project ? project.scripts || {} : {};
+      tab.setPills(project ? [{ text: project.name, tint: "red" }] : []);
+    });
+  },
+
+  commands: [{
+    name: "npm", summary: "Node package manager",
+    subcommands: [
+      { name: "run", summary: "Run a script",
+        arguments: [({ tab }) =&gt; Object.keys(tab.scripts || {})],
+        hints: [{ name: "script", summary: "A script from package.json" }] },
+    ],
+  }],
+});</code></pre>
+      <p>A file calls <code>swiftty.plugin({ … })</code> exactly once. Everything else in the file is ordinary JavaScript.</p>
+      <div class="tablewrap"><table>
+        <tr><th>Field</th><th>What it is</th></tr>
+        <tr><td><code>id</code></td><td class="wrap">Required. Also the prefix of the plugin's pill ids.</td></tr>
+        <tr><td><code>name</code> <code>summary</code> <code>symbol</code></td><td class="wrap">Shown in Settings.</td></tr>
+        <tr><td><code>order</code></td><td class="wrap">Where its pills stand among all plugins': lower first, 100 when left out.</td></tr>
+        <tr><td><code>commands</code></td><td class="wrap">Completion specs (see <a href="#p-commands">Completions and chips</a>).</td></tr>
+        <tr><td><code>activate()</code></td><td class="wrap">Called once when the plugin is switched on: subscribe here.</td></tr>
+        <tr><td><code>deactivate()</code></td><td class="wrap">Called when it is switched off or reloaded. Subscriptions and timers go by themselves.</td></tr>
+      </table></div>
+      <p class="note"><strong>When something is wrong.</strong> A file with a mistake is shown in Settings with what's wrong and on which line; a plugin that fails while it runs shows the error under its name there. <code>console.log</code> writes to the Mac's unified log: see it in Console.app, filtered by the subsystem <code>io.github.honzakubita.Swiftty</code>.</p>
+    </section>
+
+    <section id="p-events">
+      <h3>Events</h3>
+      <p><code>swiftty.on(event, handler)</code> subscribes, from <code>activate()</code> on, and returns a function that unsubscribes. A handler gets the tab and the event's details, and may be <code>async</code>.</p>
+      <div class="tablewrap"><table>
+        <tr><th>Event</th><th>When</th><th>Details</th></tr>
+        <tr><td><code>tabOpened</code></td><td class="wrap">A tab is there: it opened, or the plugin was just switched on</td><td></td></tr>
+        <tr><td><code>tabClosed</code></td><td class="wrap">The tab is gone</td><td></td></tr>
+        <tr><td><code>prompt</code></td><td class="wrap">The tab waits for a command: it just opened, or a command ended</td><td></td></tr>
+        <tr><td><code>directoryChanged</code></td><td class="wrap">The tab's folder changed</td><td><code>{ from }</code></td></tr>
+        <tr><td><code>environmentChanged</code></td><td class="wrap">A variable of the tab was set or removed</td><td></td></tr>
+        <tr><td><code>commandStarted</code></td><td class="wrap">A program started</td><td><code>{ command }</code></td></tr>
+        <tr><td><code>commandFinished</code></td><td class="wrap">It ended</td><td class="wrap"><code>{ command, exitCode, seconds }</code></td></tr>
+      </table></div>
+      <p><code>prompt</code> is the one most plugins want: “something may have changed, look again”. Subscribe to the finer ones to do less: a pill that only depends on a variable needs <code>prompt</code> and <code>environmentChanged</code>, and never asks the machine anything.</p>
+    </section>
+
+    <section id="p-tab">
+      <h3>The tab</h3>
+      <p>An open tab is the same object every time your plugin sees it, in every handler and completion. Put what you learned on it (<code>tab.scripts = …</code>); it goes away with the tab.</p>
+      <div class="tablewrap"><table>
+        <tr><th>What you know</th><th></th></tr>
+        <tr><td><code>tab.id</code></td><td class="wrap">A unique text for the tab</td></tr>
+        <tr><td><code>tab.cwd</code></td><td class="wrap">The tab's folder (an absolute path on its machine)</td></tr>
+        <tr><td><code>tab.home</code></td><td class="wrap">The home folder there, or <code>null</code></td></tr>
+        <tr><td><code>tab.env</code></td><td class="wrap">The tab's variables, as an object (<code>tab.env.PATH</code>)</td></tr>
+        <tr><td><code>tab.lastExit</code></td><td class="wrap">The exit code of the last command, or <code>null</code></td></tr>
+        <tr><td><code>tab.isLocal</code> <code>tab.host</code></td><td class="wrap"><code>false</code> when the tab is on another machine; the machine's name as the app shows it</td></tr>
+        <tr><td><code>tab.resolve(path)</code></td><td class="wrap">A path made absolute against the tab's folder, with <code>~</code> as home</td></tr>
+        <tr><td><code>tab.abbreviate(path)</code></td><td class="wrap">A path with the home folder shortened to <code>~</code></td></tr>
+      </table></div>
+      <div class="tablewrap"><table>
+        <tr><th>What you can do</th><th></th></tr>
+        <tr><td><code>await tab.run(program, ...args)</code></td><td class="wrap">Runs a program on the tab's machine, without a terminal and without a shell, in the tab's folder and with its variables. Resolves to <code>{ ok, code, out, text, lines }</code>: <code>ok</code> is true when it exited with 0, <code>out</code> is what it printed, <code>text</code> the same trimmed, <code>lines</code> its non-empty lines. Error output is dropped. A program that isn't there gives <code>ok: false</code>, never an exception. A last argument of <code>{ dir: "sub" }</code> runs it in another folder.</td></tr>
+        <tr><td><code>await tab.read(path)</code></td><td class="wrap">A text file's contents (up to a megabyte), or <code>null</code> when it can't be read</td></tr>
+        <tr><td><code>await tab.write(path, text)</code></td><td class="wrap">Writes a text file, making its folders. <code>true</code> when it was written.</td></tr>
+        <tr><td><code>await tab.list(folder)</code></td><td class="wrap">What a folder holds: <code>[{ name, isFolder, isProgram }]</code>, empty when it can't be read</td></tr>
+        <tr><td><code>tab.setPills(pills)</code></td><td class="wrap">What your plugin shows above the tab's prompt, replacing what it showed before. <code>[]</code> shows nothing.</td></tr>
+        <tr><td><code>tab.insert(text)</code></td><td class="wrap">Puts text into the tab's command line</td></tr>
+        <tr><td><code>tab.submit(line)</code></td><td class="wrap">Runs a line as if it was typed. <code>false</code> when the tab is busy.</td></tr>
+      </table></div>
+      <p>Everything asked of a tab goes to the machine the tab is on, through Swiftty's backend (<a href="#plugins-built">How plugins run</a> shows the path). The same plugin works for a tab on this Mac and a tab on a server, and nothing is installed on the server for it.</p>
+      <p><code>tab.run</code> gives the program no shell: <code>tab.run("git", "status", "--short")</code> starts <code>git</code> with those two arguments. There are no pipes or globs to quote; do that work in JavaScript.</p>
+    </section>
+
+    <section id="p-pills">
+      <h3>Pills</h3>
+      <div class="diagram">
+        <div class="maps">
+<pre><code>tab.setPills([{
+  id: "head",
+  symbol: "arrow.triangle.branch",
+  text: "main",
+  tint: "orange",
+  help: "On main",
+  run: "git status",
+}]);</code></pre>
+          <div class="shows">
+            <small>Above the prompt</small>
+            <div class="row"><span class="pill">~/projects/site</span><span class="pill o">⑂ main</span><span class="pill">base</span></div>
+            <div class="field"><div class="line"><u>Type a command</u></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="tablewrap"><table>
+        <tr><th>Field</th><th>What it does</th></tr>
+        <tr><td><code>text</code></td><td class="wrap">What the pill says. A pill without text isn't shown.</td></tr>
+        <tr><td><code>symbol</code></td><td class="wrap">An SF Symbol; the plugin's own when left out</td></tr>
+        <tr><td><code>tint</code></td><td class="wrap"><code>accent</code>, <code>red</code>, <code>orange</code>, <code>yellow</code>, <code>green</code>, <code>blue</code>, <code>purple</code>; grey when left out</td></tr>
+        <tr><td><code>help</code></td><td class="wrap">The tooltip</td></tr>
+        <tr><td><code>id</code></td><td class="wrap">Unique within the plugin (it becomes <code>&lt;plugin id&gt;.&lt;id&gt;</code>). Give one to a pill that comes and goes, so it animates as itself.</td></tr>
+        <tr><td><code>shrinks</code></td><td class="wrap"><code>true</code> for a pill that should give way first when space runs out (a long path)</td></tr>
+        <tr><td><code>run</code></td><td class="wrap">A command line a click on the pill runs in its tab, as if typed: <code>"browse"</code> (the folder pill opens the file browser), <code>"git status"</code>. Left out, the pill only shows.</td></tr>
+      </table></div>
+    </section>
+
+    <section id="p-commands">
+      <h3>Completions and chips</h3>
+      <p><code>commands</code> is a list of command specs. Each one describes a command's subcommands, its options, where the values of its arguments come from, and what each argument is.</p>
+      <div class="diagram">
+        <div class="maps">
+<pre><code>{ name: "switch", aliases: ["sw"],
+  summary: "Switch branches",
+  options: [
+    { names: ["-c", "--create"],
+      summary: "Create and switch",
+      hint: "new branch" },
+  ],
+  arguments: [branches],
+  hints: [{
+    name: "branch",
+    summary: "The branch to switch to",
+  }] }</code></pre>
+          <div class="shows">
+            <small>While typing <code>git switch </code></small>
+            <div class="list">
+              <div class="sel">main <span>branch</span></div>
+              <div>feature/login <span>branch</span></div>
+              <div>-c, --create <span>Create and switch</span></div>
+            </div>
+            <div class="field">
+              <div class="row" style="margin-bottom:8px"><span class="chip done">switch</span><span class="chip on">branch</span></div>
+              <div class="line"><b>git</b> switch </div>
+              <div class="says">/usr/bin/git · The branch to switch to</div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="tablewrap"><table>
+        <tr><th>Field</th><th>What it does</th></tr>
+        <tr><td><code>name</code> <code>aliases</code> <code>summary</code></td><td class="wrap">The command's name, other spellings, and a few words about it</td></tr>
+        <tr><td><code>subcommands</code></td><td class="wrap">Specs of the same shape</td></tr>
+        <tr><td><code>options</code></td><td class="wrap"><code>{ names, summary, argument, hint }</code>. An option with an <code>argument</code> (a source, see below) or a <code>hint</code> takes a value. A plain string is an option with just a name.</td></tr>
+        <tr><td><code>arguments</code></td><td class="wrap">Where the positional arguments' values come from: a list of sources, merged. Left out, files are offered, like a shell's default. <code>[]</code> means nothing completes.</td></tr>
+        <tr><td><code>hints</code></td><td class="wrap">What each positional argument is, in order: <code>"name"</code> or <code>{ name, summary, optional, repeats, symbol }</code>. These become the chips above the prompt. They don't change what completes; they say what to type.</td></tr>
+      </table></div>
+      <h4>Sources: where values come from</h4>
+      <div class="tablewrap"><table>
+        <tr><th>Source</th><th>Gives</th></tr>
+        <tr><td><code>"files"</code> <code>"directories"</code></td><td class="wrap">Files and folders on the tab's machine</td></tr>
+        <tr><td><code>["debug", "release"]</code></td><td class="wrap">A fixed list of words</td></tr>
+        <tr><td class="wrap"><code>({ words, current, tab }) =&gt; […]</code></td><td class="wrap">A function: <code>words</code> is the command and the words after it, <code>current</code> the partial word at the caret, <code>tab</code> the tab (with whatever you kept on it). It may be <code>async</code> and may ask the tab things. Return everything; Swiftty filters by what's typed.</td></tr>
+        <tr><td class="wrap"><code>{ values: …, kind: "branch" }</code></td><td class="wrap">A list or function, with an icon for its rows. Kinds: <code>command</code>, <code>subcommand</code>, <code>option</code>, <code>file</code>, <code>folder</code>, <code>branch</code>, <code>environment</code>, <code>value</code>. Or <code>symbol: "network"</code> for any SF Symbol.</td></tr>
+      </table></div>
+      <p>A source returns words, or rows with more to say: <code>{ text, detail, kind, symbol }</code>. <code>detail</code> is the dimmed text on the right.</p>
+      <p>Prefer reading what you kept on the tab over asking it from a source: that is there the moment the list opens. Ask from a source only for something too slow or too rare to gather on every prompt.</p>
+    </section>
+
+    <section id="p-rest">
+      <h3>Network, storage, timers</h3>
+      <div class="tablewrap"><table>
+        <tr><th>API</th><th>What it does</th></tr>
+        <tr><td><code>swiftty.tabs</code></td><td class="wrap">Every open tab (for a timer that updates them all)</td></tr>
+        <tr><td class="wrap"><code>await swiftty.fetch(url, { method, headers, body })</code></td><td class="wrap">An http(s) request. Resolves to <code>{ ok, status, text, headers, json() }</code>; never throws (<code>status</code> 0 and <code>error</code> when there was no answer).</td></tr>
+        <tr><td class="wrap"><code>swiftty.storage.get(key, fallback)</code> <code>.set(key, value)</code></td><td class="wrap">Small values kept between launches, per plugin (anything JSON can hold)</td></tr>
+        <tr><td><code>setTimeout</code> <code>setInterval</code></td><td class="wrap">As in a browser, with their <code>clear…</code> partners. They stop when the plugin is switched off.</td></tr>
+        <tr><td><code>swiftty.lines(text)</code></td><td class="wrap">A text's non-empty, trimmed lines (takes <code>null</code>)</td></tr>
+        <tr><td><code>console.log(...)</code></td><td class="wrap">Writes to the unified log</td></tr>
+      </table></div>
+      <p>A plugin has the JavaScript language and what is listed on this page. There is no <code>require</code>, no DOM and no direct access to the app's windows.</p>
+    </section>
+
+    <section id="p-fast">
+      <h3>Keeping it fast</h3>
+      <ul>
+        <li><strong>Nothing runs for a plugin that didn't subscribe.</strong> A plugin with only <code>commands</code> costs nothing while you work.</li>
+        <li><strong>Nobody waits for you.</strong> Handlers of different plugins run side by side, and each plugin's pills change when that plugin says so; a slow plugin delays only its own pills.</li>
+        <li><strong>Events don't pile up.</strong> While a tab's handlers for an event still run, the same event in that tab doesn't start them again: they run once more when done, for the latest state. So an old answer never overwrites a newer one.</li>
+        <li><strong>Remember instead of asking again.</strong> The tab object is yours to keep things on. Ask the machine only when something can have changed (<code>conda.js</code> looks for environments at most once a minute, or right after a <code>conda</code> command).</li>
+        <li><strong>Keep handlers short.</strong> A plugin's code runs on the app's main thread: do the waiting with <code>await</code>.</li>
+      </ul>
+      <h4>Rules of thumb</h4>
+      <ul>
+        <li>Show nothing when your tool isn't in play. Most folders aren't your project.</li>
+        <li>Don't change anything unasked from a <code>prompt</code> handler: it runs after every command. No <code>git fetch</code>, no writing files. <code>tab.write</code>, <code>tab.submit</code> and the network are for things the person would expect of your plugin.</li>
+        <li>When two installed plugins complete the same command, the one that sorts first (<code>order</code>, then name) wins.</li>
+      </ul>
+    </section>
+
+    <section id="p-share">
+      <h3>Sharing a plugin</h3>
+      <ul>
+        <li>Send it to the <a href="https://github.com/HonzaKubita/swiftty-plugins">swiftty-plugins</a> repository, where it is reviewed; then anyone can install it from Settings › Plugins.</li>
+        <li>The plugins a new install starts with (the folder pill, Git, Conda) live there too, and are the best examples to copy from.</li>
+        <li>The repository's <code>swiftty.d.ts</code> is the exact reference for everything above: use it for editor help, or to write a plugin in TypeScript.</li>
+        <li>Its <a href="https://github.com/HonzaKubita/swiftty-plugins/blob/main/AGENTS.md">AGENTS.md</a> is written so a coding agent can write a plugin for you.</li>
+      </ul>
+    </section>
+
+    <footer>
+      <a href="../">swiftty.sh</a> · <a href="https://github.com/HonzaKubita/Swiftty">GitHub</a> · <a href="https://github.com/HonzaKubita/Swiftty/blob/main/RELEASE_NOTES.md">Release notes</a> · MIT License
+    </footer>
+  </div>
+</article>
+</div>
+
+<script>
+  // The list of sections follows the reading: the one on screen is lit.
+  (() => {
+    const toc = document.getElementById('toc');
+    const narrow = matchMedia('(max-width: 900px)');
+    const fit = () => { toc.open = !narrow.matches; };
+    fit();
+    narrow.addEventListener('change', fit);
+    const links = new Map([...toc.querySelectorAll('a')].map(a => [a.getAttribute('href').slice(1), a]));
+    for (const a of links.values()) a.addEventListener('click', () => { if (narrow.matches) toc.open = false; });
+    const sections = [...links.keys()].map(id => document.getElementById(id)).filter(Boolean);
+    let lit = null;
+    const light = () => {
+      let now = sections[0];
+      for (const s of sections) if (s.getBoundingClientRect().top <= 120) now = s;
+      if (now === lit) return;
+      lit = now;
+      for (const [id, a] of links) a.classList.toggle('here', id === now.id);
+    };
+    addEventListener('scroll', light, { passive: true });
+    light();
+  })();
+
+  // "How would this line run?" A small copy of the rules in backend/shell.go: enough to show
+  // the three ways a line can go, not the reader itself (it knows no PATH and no aliases).
+  (() => {
+    const input = document.getElementById('line'), verdict = document.getElementById('verdict');
+    const examples = ['git commit -m "first try"', 'ls *.log | wc -l', 'cd ~/projects', 'CC=clang make', 'make && make test',
+                      'echo $HOME > out.txt', 'view photo.jpg', 'for f in *; do echo $f; done', 'export EDITOR=nvim', 'ssh you@devbox'];
+    const own = {
+      cd: 'Change folder. The backend changes the folder it keeps for the tab; no process is started.',
+      export: 'Sets a variable for the tab. The backend changes its own list and answers in one line.',
+      unset: 'Removes a variable from the tab. The backend changes its own list.',
+      alias: 'Adds an alias to the tab. The backend keeps it and expands it in later lines.',
+      unalias: 'Removes an alias from the tab.',
+      clear: 'Clears the blocks. The backend tells the app; nothing is printed.',
+      exit: 'Closes the tab.',
+      edit: 'Opens the file in Swiftty’s editor, in the pane’s place. On a server the file is brought over through the backend.',
+      view: 'Shows the file in Swiftty’s viewer, in the pane’s place.',
+      browse: 'Opens the file browser on the tab’s folder.',
+    };
+    const shellWords = new Set(('. source eval exec setopt unsetopt function autoload typeset local declare read for while until if case ' +
+      'select repeat [[ (( { ! time fg bg jobs wait disown pushd popd dirs history fc type whence where set builtin command noglob print ' +
+      'trap ulimit umask bindkey compdef rehash hash let return shift zmodload zstyle shopt').split(' '));
+
+    // Reads a line into words; answers { words } or { shell: why } at the first thing only a shell understands.
+    const read = text => {
+      const words = []; let word = null, quote = null;
+      const push = () => { if (word) { words.push(word); word = null; } };
+      const add = (ch, kind) => { word = word || { text: '', kinds: new Set() }; word.text += ch; if (kind) word.kinds.add(kind); };
+      for (let i = 0; i < text.length; i++) {
+        const c = text[i], next = text[i + 1] || '';
+        if (quote) {
+          if (c === quote) { quote = null; add('', 'quoted'); continue; }
+          if (quote === '"' && c === '$' && next === '(') return { shell: 'command substitution' };
+          if (quote === '"' && c === '`') return { shell: 'command substitution' };
+          if (quote === '"' && c === '$' && /[A-Za-z_{?]/.test(next)) add(c, 'variable'); else add(c);
+          continue;
+        }
+        if (c === '\n') return { shell: 'several lines' };
+        if (c === ' ' || c === '\t') { push(); continue; }
+        if (c === '"' || c === "'") { quote = c; add('', 'quoted'); continue; }
+        if (c === '\\') { add(next); i++; continue; }
+        if (c === '#' && !word) return { shell: 'a comment' };
+        if (c === '`') return { shell: 'command substitution' };
+        if (c === '$') {
+          if (next === '(') return { shell: text[i + 2] === '(' ? 'arithmetic' : 'command substitution' };
+          if (next === '{' && /[^A-Za-z0-9_}]/.test(text.slice(i + 2).split('}')[0])) return { shell: 'a parameter expansion' };
+          if (/[A-Za-z_{?]/.test(next)) { add(c, 'variable'); continue; }
+          if (/[0-9!#@*$-]/.test(next)) return { shell: 'a shell parameter' };
+        }
+        if (c === '|') return { shell: next === '|' ? 'several commands' : 'a pipe' };
+        if (c === '&') return { shell: next === '&' ? 'several commands' : 'a background job' };
+        if (c === ';') return { shell: 'several commands' };
+        if (c === '<' || c === '>') return { shell: 'redirection' };
+        if (c === '(' || c === ')') return { shell: 'a subshell' };
+        if (c === '{' && /^\{[^{}\s]*(,|\.\.)[^{}\s]*\}/.test(text.slice(i))) return { shell: 'a brace expansion' };
+        if (c === '[' && word && /^\[[^\]\s]+\]/.test(text.slice(i))) return { shell: 'a character class' };
+        if (c === '*' && next === '*') return { shell: 'a recursive pattern' };
+        if (c === '*' || c === '?') { add(c, 'pattern'); continue; }
+        if (c === '~' && !word) { add(c, 'home'); continue; }
+        add(c);
+      }
+      if (quote) return { open: 'The quote is still open' };
+      push();
+      return { words };
+    };
+    const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    const label = w => w.kinds.has('variable') ? 'filled in' : w.kinds.has('pattern') ? 'matched against file names'
+                     : w.kinds.has('home') ? 'the home folder' : w.kinds.has('quoted') ? 'one word' : '';
+    const chips = words => '<div class="argv">' + words.map(w => `<span>${esc(w.text) || '&nbsp;'}${label(w) ? `<em>${label(w)}</em>` : ''}</span>`).join('') + '</div>';
+    const say = (kind, who, text, extra = '') => { verdict.className = 'verdict ' + kind; verdict.innerHTML = `<span class="who">${who}</span><p>${text}</p>${extra}`; };
+
+    const judge = () => {
+      const text = input.value.trim();
+      if (!text) return say('', 'Nothing yet', 'Type a line, or pick one above.');
+      const r = read(text);
+      if (r.open) return say('', 'Not finished', r.open + '. Return would add a line instead of running it.');
+      if (r.shell) return say('zsh', 'Runs in zsh: ' + r.shell, 'The reader stopped at something only a real shell understands, so the whole line goes to a bare zsh with the tab’s folder, variables and aliases. What zsh changes comes back to the tab.');
+      const words = r.words;
+      let i = 0; const sets = [];
+      while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].text) && !words[i].kinds.has('quoted')) sets.push(words[i++]);
+      const rest = words.slice(i);
+      if (!rest.length) return say('own', 'Swiftty does this itself', `Sets ${sets.map(w => '<code>' + esc(w.text.split('=')[0]) + '</code>').join(', ')} for the tab. No process is started.`);
+      const name = rest[0].text, forOne = sets.length ? ` ${sets.map(w => '<code>' + esc(w.text) + '</code>').join(', ')} is set for this one command only.` : '';
+      if (shellWords.has(name)) return say('zsh', 'Runs in zsh: a shell command', `<code>${esc(name)}</code> only means something inside a real shell, so the whole line goes to zsh.`);
+      if (name === 'ssh' && rest.length === 2 && !rest[1].text.startsWith('-'))
+        return say('own', 'Swiftty does this itself', `Opens a tab of Swiftty’s own on <code>${esc(rest[1].text)}</code>. ⌥Tab switches to the ssh program instead.`);
+      if (own[name]) return say('own', 'Swiftty does this itself', own[name]);
+      if (name.endsWith('/') && rest.length === 1) return say('own', 'Swiftty does this itself', 'A folder’s path by itself: the tab goes there.');
+      say('run', 'Starts the program directly', `The backend looks up <code>${esc(name)}</code> on the tab’s <code>PATH</code>, opens a pseudo-terminal and starts it with these arguments. No shell is involved.${forOne}`, chips(rest));
+    };
+    const box = document.getElementById('examples');
+    for (const e of examples) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = e;
+      b.addEventListener('click', () => { input.value = e; judge(); });
+      box.append(b);
+    }
+    input.addEventListener('input', judge);
+    judge();
+  })();
+</script>
+</body>
+</html>
