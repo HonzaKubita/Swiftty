@@ -118,6 +118,11 @@ final class AppSettings {
     /// Hide the Dock icon while no normal window is open (Swiftty is in the menu bar then).
     var hideDockWithoutWindows: Bool { didSet { storage.set(hideDockWithoutWindows, forKey: "hideDockWithoutWindows") } }
 
+    /// The icon Swiftty shows in the Dock while it runs.
+    var dockIcon: DockIconStyle { didSet { storage.set(dockIcon.rawValue, forKey: "dockIcon") } }
+    /// The icon of Swiftty's menu bar item.
+    var menuBarIcon: MenuBarIconStyle { didSet { storage.set(menuBarIcon.rawValue, forKey: "menuBarIcon") } }
+
     /// What Swiftty shows when macOS starts it at login. (Whether it starts then is macOS's
     /// to say: see `LoginItem`.)
     var loginOpens: LoginOpens { didSet { storage.set(loginOpens.rawValue, forKey: "loginOpens") } }
@@ -154,6 +159,8 @@ final class AppSettings {
         showTabBar = flag("showTabBar", unset: true)
         quickTerminalEnabled = flag("quickTerminalEnabled", unset: true)
         hideDockWithoutWindows = flag("hideDockWithoutWindows", unset: true)
+        dockIcon = (storage.object(forKey: "dockIcon") as? String).flatMap(DockIconStyle.init(rawValue:)) ?? .classic
+        menuBarIcon = (storage.object(forKey: "menuBarIcon") as? String).flatMap(MenuBarIconStyle.init(rawValue:)) ?? .chevron
         loginOpens = (storage.object(forKey: "loginOpens") as? String).flatMap(LoginOpens.init(rawValue:)) ?? .window
         let onboarded = flag("onboardingDone", unset: false)
         onboardingDone = onboarded

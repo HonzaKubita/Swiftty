@@ -6,7 +6,7 @@ import SwiftUI
 /// Swiftty → Settings… (⌘,).
 struct SettingsView: View {
     enum Pane: Hashable {
-        case general, quickTerminal, shortcuts, plugins, hosts
+        case general, icons, quickTerminal, shortcuts, plugins, hosts
     }
 
     @State private var pane = Pane.general
@@ -14,6 +14,7 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: $pane) {
             Tab("General", systemImage: "gearshape", value: Pane.general) { GeneralSettings() }
+            Tab("Icons", systemImage: "app.dashed", value: Pane.icons) { IconSettings() }
             Tab("Quick Terminal", systemImage: "rectangle.inset.filled.on.rectangle", value: Pane.quickTerminal) { QuickTerminalSettings() }
             Tab("Shortcuts", systemImage: "keyboard", value: Pane.shortcuts) { ShortcutsSettings() }
             Tab("Plugins", systemImage: "puzzlepiece.extension", value: Pane.plugins) { PluginsSettings() }
@@ -94,6 +95,66 @@ private struct StartupSettings: View {
         }
         // Login Items in System Settings may have changed while Settings was closed.
         .onAppear { login.refresh() }
+    }
+}
+
+/// The Dock icon and the menu bar icon, each from a few styles.
+struct IconSettings: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        @Bindable var settings = app.settings
+        Form {
+            Section {
+                IconChoices(selection: $settings.dockIcon) { style in
+                    Image(nsImage: style.preview)
+                        .resizable()
+                        .frame(width: 64, height: 64)
+                }
+            } header: {
+                Text("Dock")
+            } footer: {
+                Text("While Swiftty isn't running, Finder and the Dock show the classic icon.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Menu Bar") {
+                IconChoices(selection: $settings.menuBarIcon) { style in
+                    Image(nsImage: style.image(height: 18))
+                        .frame(width: 64, height: 36)
+                        .background(.quaternary, in: .rect(cornerRadius: 8))
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(height: 360)
+    }
+}
+
+/// A row of icons to pick one from, each with its name under it.
+private struct IconChoices<Style: IconStyle, Icon: View>: View {
+    @Binding var selection: Style
+    @ViewBuilder let icon: (Style) -> Icon
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 4) {
+            ForEach(Style.allCases) { style in
+                let chosen = style == selection
+                Button { selection = style } label: {
+                    VStack(spacing: 6) {
+                        icon(style)
+                        Text(style.title)
+                            .font(.caption)
+                            .foregroundStyle(chosen ? .primary : .secondary)
+                    }
+                    .padding(6)
+                    .frame(maxWidth: .infinity)
+                    .background(chosen ? AnyShapeStyle(.selection) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 10))
+                    .contentShape(.rect(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(chosen ? .isSelected : [])
+            }
+        }
     }
 }
 

@@ -87,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the Dock icon belong to the app, and start with it whether or not a window is open.
     let model = AppModel()
     private var followingDockPresence: Task<Void, Never>?
+    private var followingDockIcon: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // While this runs, the current Apple Event is the one that launched the app.
@@ -109,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Updater.shared.start()
         model.quick = QuickTerminalController(app: model)
         followDockPresence(firstWindowComes: launch.firstWindowComes)
+        followDockIcon()
         #if DEBUG
         DebugDriver.start(model: model)
         #endif
@@ -128,6 +130,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard NSApp.activationPolicy() != policy else { continue }
                 NSApp.setActivationPolicy(policy)
                 if !hide { NSApp.activate() }
+            }
+        }
+    }
+
+    /// The Dock shows the icon chosen in Settings › Icons.
+    private func followDockIcon() {
+        let settings = model.settings
+        followingDockIcon = Task {
+            for await style in Observations({ settings.dockIcon }) {
+                NSApp.applicationIconImage = style.dockImage
             }
         }
     }
@@ -205,14 +217,11 @@ private struct MenuBarMenu: View {
 /// it also opens the first window of a login launch that should show one: SwiftUI opens
 /// none by itself then, and a window can only be asked for from a view.
 private struct MenuBarLabel: View {
-    /// The arrow of Swiftty's icon.
-    private static let icon = AppMark.menuBarImage()
-
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Image(nsImage: Self.icon)
+        Image(nsImage: model.settings.menuBarIcon.image())
             .onChange(of: model.wantsFirstWindow, initial: true) { _, wanted in
                 guard wanted else { return }
                 model.wantsFirstWindow = false

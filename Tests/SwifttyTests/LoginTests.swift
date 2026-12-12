@@ -86,13 +86,38 @@ import Testing
 /// The menu bar item's icon: the arrow of the app's icon.
 @MainActor
 @Suite struct AppMarkTests {
-    @Test func theMenuBarIconIsATemplateOfMenuBarHeight() {
-        let image = AppMark.menuBarImage()
+    @Test(arguments: MenuBarIconStyle.allCases)
+    func everyMenuBarIconIsATemplateOfMenuBarHeight(style: MenuBarIconStyle) {
+        let image = style.image()
         // A template: macOS colors it for the menu bar (white on a dark one).
         #expect(image.isTemplate)
         #expect(image.size.height == 16)
-        // The chevron is about as wide as it is tall.
-        #expect(abs(image.size.width - 16) <= 1)
+    }
+
+    @Test func theMenuBarChevronIsAboutAsWideAsItIsTall() {
+        #expect(abs(MenuBarIconStyle.chevron.image().size.width - 16) <= 1)
+    }
+
+    @Test func theClassicDockIconIsTheBundles() {
+        // nil gives the Dock back the app bundle's own icon.
+        #expect(DockIconStyle.classic.dockImage == nil)
+        for style in DockIconStyle.allCases where style != .classic {
+            #expect(style.dockImage?.size == NSSize(width: 512, height: 512))
+        }
+    }
+
+    @Test func theIconChoicesAreSaved() {
+        let storage = MemorySettings()
+        #expect(AppSettings(storage: storage).dockIcon == .classic)
+        #expect(AppSettings(storage: storage).menuBarIcon == .chevron)
+        let settings = AppSettings(storage: storage)
+        settings.dockIcon = .blueprint
+        settings.menuBarIcon = .badge
+        #expect(AppSettings(storage: storage).dockIcon == .blueprint)
+        #expect(AppSettings(storage: storage).menuBarIcon == .badge)
+        // A style this version doesn't know (from a newer one) reads as the default.
+        storage.values["dockIcon"] = "holographic"
+        #expect(AppSettings(storage: storage).dockIcon == .classic)
     }
 
     @Test func theArrowIsTheIconsOutline() {
