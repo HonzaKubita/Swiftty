@@ -5,6 +5,12 @@ updating to it (and under Help › What's New), the update window shows them bef
 install, and they are the text of the GitHub release. A release can't be made for a version
 that has no section here.
 
+## 0.11.0
+
+### New
+
+- **Choose Swiftty's icons.** Settings › Icons has five Dock icons (Classic, Dark, Light, Blueprint and Phosphor) and five menu bar icons (Chevron, Outline, Prompt, Badge and Window). The Dock shows your choice while Swiftty is running; Finder, and the Dock while it isn't, keep the classic icon.
+
 ## 0.10.0
 
 ### New
