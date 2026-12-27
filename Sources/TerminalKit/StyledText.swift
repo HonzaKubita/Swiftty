@@ -19,6 +19,8 @@ public struct TermStyle: Sendable, Hashable {
     public var strikethrough = false
     public var inverse = false
     public var invisible = false
+    /// The web address the program put behind the text (OSC 8).
+    public var link: URL?
 
     public init() {}
 }
@@ -66,7 +68,7 @@ public struct StyledText: Sendable, Hashable {
     }
     public var isEmpty: Bool { runs.allSatisfy { $0.text.allSatisfy(\.isWhitespace) } }
 
-    /// Parse VT output (text, newlines and SGR) into styled runs. Other
+    /// Parse VT output (text, newlines, SGR and links) into styled runs. Other
     /// control sequences are skipped.
     public static func parse(vt: String) -> StyledText {
         var runs: [Run] = []
@@ -114,11 +116,22 @@ public struct StyledText: Sendable, Hashable {
                     continue
                 } else if next == "]" || next == "P" || next == "_" || next == "^" {
                     // OSC / DCS / APC / PM: skip to BEL or ST.
+                    // (Of these, only a link is kept: OSC 8 ; parameters ; address.)
                     var j = i + 2
+                    var end = scalars.count
                     while j < scalars.count {
-                        if scalars[j] == "\u{07}" { j += 1; break }
-                        if scalars[j] == "\u{1b}", j + 1 < scalars.count, scalars[j + 1] == "\\" { j += 2; break }
+                        if scalars[j] == "\u{07}" { end = j; j += 1; break }
+                        if scalars[j] == "\u{1b}", j + 1 < scalars.count, scalars[j + 1] == "\\" { end = j; j += 2; break }
                         j += 1
+                    }
+                    if next == "]", i + 3 < end, scalars[i + 2] == "8", scalars[i + 3] == ";" {
+                        let body = scalars[(i + 4)..<end]
+                        if let separator = body.firstIndex(of: ";") {
+                            flush()
+                            var address = String.UnicodeScalarView()
+                            address.append(contentsOf: body[(separator + 1)...])
+                            style.link = LinkFinder.url(behind: String(address))
+                        }
                     }
                     i = j
                     continue
@@ -152,7 +165,11 @@ public struct StyledText: Sendable, Hashable {
         while k < parts.count {
             let p = parts[k]
             switch p {
-            case 0: style = TermStyle()
+            case 0:
+                // (A link ends with its own sequence, not with the colors.)
+                let link = style.link
+                style = TermStyle()
+                style.link = link
             case 1: style.bold = true
             case 2: style.faint = true
             case 3: style.italic = true

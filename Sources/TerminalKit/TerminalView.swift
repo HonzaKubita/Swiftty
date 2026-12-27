@@ -199,6 +199,8 @@ public final class TerminalView: MTKView, MTKViewDelegate {
     func key(_ event: NSEvent, interpretedBy interpret: () -> Void) {
         if engine?.scrollbar.isAtBottom == false || scrollFraction != 0 { scrollToBottom() }
         guard let engine else { return }
+        // Typing is for the program: what was selected in its output no longer is.
+        clearSelection()
         // Option as Meta: the program gets alt and the key. It is never part of a composition.
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if flags.contains(.option) && !TerminalEngine.optionComposes {
@@ -345,18 +347,34 @@ public final class TerminalView: MTKView, MTKViewDelegate {
 
     /// Called with a web address in the output that was clicked.
     public var onLinkClick: ((URL) -> Void)?
-    /// The link the mouse went down on: a click is that and coming up on the same one.
-    private var pressedLink: URL?
     private var linkTracking: NSTrackingArea?
 
-    /// The web address drawn at a point of the view, if one is. One that was too long for
-    /// its row and goes on in the next is one address: the rows of a line are read together.
-    public func link(at point: NSPoint) -> URL? {
-        guard let frame = lastFrame else { return nil }
-        let cell = cellSize
+    /// The row (of the viewport) and the column of the cell at a point of the view, which
+    /// may be outside the grid.
+    private func cell(at point: NSPoint) -> (row: Int, column: Int) {
+        let position = gridPosition(of: point)
+        return (Int((position.y / cellSize.height).rounded(.down)), Int((position.x / cellSize.width).rounded(.down)))
+    }
+
+    /// A point of the view, counted from the top left corner of the viewport's first cell.
+    private func gridPosition(of point: NSPoint) -> CGPoint {
         let top = CGFloat(renderer?.rowWindow?.lowerBound ?? 0) + scrollFraction
-        let row = Int(((point.y - contentInsets.top) / cell.height + top).rounded(.down)) - frame.firstRow
-        let column = Int(((point.x - contentInsets.left) / cell.width).rounded(.down))
+        return CGPoint(x: point.x - contentInsets.left, y: point.y - contentInsets.top + top * cellSize.height)
+    }
+
+    /// The web address at a point of the view, if there is one: the one the program put
+    /// behind the text there, or else the one the text itself is.
+    public func link(at point: NSPoint) -> URL? {
+        let (row, column) = cell(at: point)
+        if let address = engine?.hyperlink(row: row, column: column) { return LinkFinder.url(behind: address) }
+        return writtenLink(row: row, column: column)
+    }
+
+    /// The web address drawn at a cell. One that was too long for its row and goes on in
+    /// the next is one address: the rows of a line are read together.
+    private func writtenLink(row viewportRow: Int, column: Int) -> URL? {
+        guard let frame = lastFrame else { return nil }
+        let row = viewportRow - frame.firstRow
         guard frame.cells.indices.contains(row), frame.cells[row].indices.contains(column), !frame.cells[row][column].isBlank else { return nil }
         // The line the row is part of: the rows before it that go on, and those it goes on in.
         func goesOn(_ row: Int) -> Bool { frame.wraps.indices.contains(row) && frame.wraps[row] }
@@ -375,15 +393,127 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         return LinkFinder.links(in: text).first { NSLocationInRange(clicked, $0.range) }?.url
     }
 
+    // MARK: Mouse
+
+    /// Whose a press of the left button is, until the button comes up again.
+    private enum Press {
+        /// The program's, which asked for the mouse.
+        case program
+        /// Ours: it selects text when the mouse moves, and opens the link it is on when not.
+        case selection(link: URL?)
+        /// Ours, on a link the program would otherwise have been told of.
+        case link(URL)
+    }
+    private var press: Press?
+
+    /// A program that asked for the mouse gets it, but for what is held to keep it from
+    /// the program: ⇧ to select text here, ⌘ to open a link.
+    private func isProgram(_ event: NSEvent) -> Bool {
+        engine?.wantsMouse == true && !event.modifierFlags.contains(.shift)
+    }
+
+    /// The size of a cell in pixels.
+    private var cellPixels: (width: Int, height: Int) {
+        guard let metrics = renderer?.atlas.metrics else { return (0, 0) }
+        return (metrics.width, metrics.height)
+    }
+
+    /// Where an event is, in pixels from the top left corner of the grid.
+    private func pixels(of event: NSEvent) -> CGPoint {
+        let position = gridPosition(of: convert(event.locationInWindow, from: nil))
+        let size = cellSize, pixels = cellPixels
+        return CGPoint(x: position.x / size.width * CGFloat(pixels.width), y: position.y / size.height * CGFloat(pixels.height))
+    }
+
+    private func report(_ action: TerminalEngine.MouseAction, _ button: TerminalEngine.MouseButton?, _ event: NSEvent) {
+        send(engine?.encode(mouse: action, button: button, at: pixels(of: event), cell: cellPixels, flags: event.modifierFlags))
+    }
+
+    private func selectionChanged() {
+        needsFullRedraw = true
+        setNeedsDisplay(bounds)
+    }
+
+    private func clearSelection() {
+        guard let engine, engine.hasSelection else { return }
+        engine.clearSelection()
+        selectionChanged()
+    }
+
+    /// A drag in the terminal selects its text: it never moves the window.
+    public override var mouseDownCanMoveWindow: Bool { false }
+
     public override func mouseDown(with event: NSEvent) {
-        pressedLink = link(at: convert(event.locationInWindow, from: nil))
-        if pressedLink == nil { super.mouseDown(with: event) }
+        press = nil
+        // (A right click, made with ⌃: the menu is the host's.)
+        guard let engine, !event.modifierFlags.contains(.control) else { return super.mouseDown(with: event) }
+        let link = link(at: convert(event.locationInWindow, from: nil))
+        if let link, event.modifierFlags.contains(.command) {
+            press = .link(link)
+        } else if isProgram(event) {
+            press = .program
+            clearSelection()
+            report(.press, .left, event)
+        } else {
+            press = .selection(link: link)
+            engine.beginSelection(at: pixels(of: event), cell: cellPixels, time: event.timestamp, repeatInterval: NSEvent.doubleClickInterval)
+            selectionChanged()
+        }
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        switch press {
+        case .program:
+            report(.motion, .left, event)
+        case .selection:
+            // Past the top or the bottom: what is there comes into view.
+            if forwardsScrolling {
+                autoscroll(with: event)
+            } else if engine?.isAlternateScreen == false {
+                let y = convert(event.locationInWindow, from: nil).y
+                if y < 0 { scroll(byRows: 1) } else if y > bounds.height { scroll(byRows: -1) }
+            }
+            engine?.extendSelection(to: pixels(of: event), cell: cellPixels, rectangle: event.modifierFlags.contains(.option))
+            selectionChanged()
+        case .link:
+            break
+        case nil:
+            super.mouseDragged(with: event)
+        }
     }
 
     public override func mouseUp(with event: NSEvent) {
-        guard let pressed = pressedLink else { return super.mouseUp(with: event) }
-        pressedLink = nil
-        if link(at: convert(event.locationInWindow, from: nil)) == pressed { onLinkClick?(pressed) }
+        defer { press = nil }
+        // A click on a link is going down on it and coming up on the same one.
+        func click(_ pressed: URL) {
+            if link(at: convert(event.locationInWindow, from: nil)) == pressed { onLinkClick?(pressed) }
+        }
+        switch press {
+        case .program:
+            report(.release, .left, event)
+        case .selection(let link):
+            engine?.endSelection()
+            if let link, engine?.hasSelection != true { click(link) }
+        case .link(let link):
+            click(link)
+        case nil:
+            super.mouseUp(with: event)
+        }
+    }
+
+    public override func otherMouseDown(with event: NSEvent) {
+        guard event.buttonNumber == 2, isProgram(event) else { return super.otherMouseDown(with: event) }
+        report(.press, .middle, event)
+    }
+
+    public override func otherMouseDragged(with event: NSEvent) {
+        guard event.buttonNumber == 2, isProgram(event) else { return super.otherMouseDragged(with: event) }
+        report(.motion, .middle, event)
+    }
+
+    public override func otherMouseUp(with event: NSEvent) {
+        guard event.buttonNumber == 2, isProgram(event) else { return super.otherMouseUp(with: event) }
+        report(.release, .middle, event)
     }
 
     public override func updateTrackingAreas() {
@@ -394,13 +524,44 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         linkTracking = area
     }
 
-    /// Over a link the pointer is a hand, as over a link anywhere.
     public override func mouseMoved(with event: NSEvent) {
-        (link(at: convert(event.locationInWindow, from: nil)) == nil ? NSCursor.arrow : NSCursor.pointingHand).set()
+        showPointer(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+        if isProgram(event) { report(.motion, nil, event) }
+    }
+
+    /// ⌘ makes a link one to click while the program has the mouse.
+    public override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        guard let window, window.isKeyWindow else { return }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        if visibleRect.contains(point) { showPointer(at: point, flags: event.modifierFlags) }
+    }
+
+    /// Over a link that a click opens the pointer is a hand, as over a link anywhere, and
+    /// over text a drag selects it is the text pointer. Resting on a link says where it
+    /// goes (its text may not) and how to open it when a click alone doesn't.
+    private func showPointer(at point: NSPoint, flags: NSEvent.ModifierFlags) {
+        let link = link(at: point)
+        let isPrograms = engine?.wantsMouse == true && !flags.contains(.shift)
+        let tip = link.map { $0.absoluteString + (isPrograms ? "\n⌘-click to open" : "") }
+        if toolTip != tip { toolTip = tip }
+        if link != nil, !isPrograms || flags.contains(.command) {
+            NSCursor.pointingHand.set()
+        } else {
+            (isPrograms ? NSCursor.arrow : NSCursor.iBeam).set()
+        }
     }
 
     public override func mouseExited(with event: NSEvent) {
         NSCursor.arrow.set()
+    }
+
+    // MARK: Copying
+
+    @objc public func copy(_ sender: Any?) {
+        guard let text = engine?.selectedText, !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     // MARK: Scrolling
@@ -422,7 +583,8 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         super.viewDidChangeEffectiveAppearance()
         onAppearanceChange?()
     }
-    private var altScrollRemainder: CGFloat = 0
+    /// Part of a row scrolled that the program hasn't been told of yet.
+    private var programScrollRemainder: CGFloat = 0
 
     /// Jump to the newest output.
     public func scrollToBottom() {
@@ -437,7 +599,22 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         renderer?.scrollFraction = Float(f)
     }
 
+    /// Whole rows of what has been scrolled for the program, at most a screenful at a time.
+    private func programScrollSteps(adding deltaRows: CGFloat) -> Int {
+        programScrollRemainder += deltaRows
+        let steps = Int(programScrollRemainder)
+        programScrollRemainder -= CGFloat(steps)
+        return min(max(steps, -20), 20)
+    }
+
     public override func scrollWheel(with event: NSEvent) {
+        if isProgram(event) {
+            // The program has the mouse, and its wheel: a notch is a turn of it.
+            let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / max(cellSize.height, 1) : event.scrollingDeltaY
+            let steps = programScrollSteps(adding: delta)
+            for _ in 0..<abs(steps) { report(.press, steps > 0 ? .wheelUp : .wheelDown, event) }
+            return
+        }
         if forwardsScrolling && engine?.isAlternateScreen != true {
             nextResponder?.scrollWheel(with: event)
             return
@@ -453,11 +630,8 @@ public final class TerminalView: MTKView, MTKViewDelegate {
 
         if engine.isAlternateScreen {
             // Full-screen programs scroll with arrow keys, like most terminals do.
-            altScrollRemainder += deltaRows
-            let steps = Int(altScrollRemainder)
-            guard steps != 0 else { return }
-            altScrollRemainder -= CGFloat(steps)
-            for _ in 0..<min(abs(steps), 20) { send(engine.encode(key: steps > 0 ? .arrowUp : .arrowDown)) }
+            let steps = programScrollSteps(adding: deltaRows)
+            for _ in 0..<abs(steps) { send(engine.encode(key: steps > 0 ? .arrowUp : .arrowDown)) }
             return
         }
 
@@ -469,6 +643,16 @@ public final class TerminalView: MTKView, MTKViewDelegate {
         if Int(row) != bar.offset { engine.scroll(toRow: Int(row)) }
         setScrollFraction(pos - row)
         setNeedsDisplay(bounds)
+    }
+}
+
+// MARK: - Menu
+
+extension TerminalView: NSMenuItemValidation {
+    /// There is something to copy only when text is selected. (With nothing selected ⌘C
+    /// stays the program's, which may have a selection of its own.)
+    public func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(copy(_:)) ? engine?.hasSelection == true : true
     }
 }
 

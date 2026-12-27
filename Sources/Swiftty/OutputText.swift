@@ -130,10 +130,15 @@ enum OutputStyler {
             if let bg { attrs[.backgroundColor] = bg }
             if s.underline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
             if s.strikethrough { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            // The address behind the text shows when the pointer rests on it.
+            if let link = s.link { attrs[.link] = link; attrs[.toolTip] = link.absoluteString }
             out.append(NSAttributedString(string: run.text, attributes: attrs))
         }
         // Web addresses are links: underlined, and a click opens them.
-        for link in LinkFinder.links(in: out.string) { out.addAttribute(.link, value: link.url, range: link.range) }
+        // (Not where the program said itself what the text links to.)
+        for link in LinkFinder.links(in: out.string) where out.attribute(.link, at: link.range.location, effectiveRange: nil) == nil {
+            out.addAttribute(.link, value: link.url, range: link.range)
+        }
         return out
     }
 
