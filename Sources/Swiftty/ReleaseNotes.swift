@@ -37,7 +37,8 @@ struct ReleaseNotes: Equatable {
 
     init() {}
 
-    /// Each "## 1.2.3" heading starts a version; what is above the first one is about the file itself.
+    /// Each "## 1.2.3" heading starts a version; what is above the first one is about the file
+    /// itself. Notes under a heading that is no number ("Unreleased") wait for their version.
     init(markdown: String) {
         var open: Version?
         func close() {
@@ -50,7 +51,7 @@ struct ReleaseNotes: Equatable {
                 close()
                 var number = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
                 if number.hasPrefix("v") { number.removeFirst() }
-                open = Version(number: number, text: "")
+                open = number.first?.isNumber == true ? Version(number: number, text: "") : nil
             } else {
                 open?.text += line + "\n"
             }

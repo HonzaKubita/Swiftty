@@ -51,7 +51,27 @@ struct OutputText: NSViewRepresentable {
     }
 }
 
-final class OutputTextView: NSTextView {
+/// A text view where a click on a link whose text says it goes elsewhere than it does
+/// (`needsCommand`) opens it only with ⌘.
+class LinkTextView: NSTextView {
+    /// "Open Link" and VoiceOver also end in `clicked`, without a click: those always open.
+    var isPlainClick = false
+
+    override func mouseDown(with event: NSEvent) {
+        isPlainClick = !event.modifierFlags.contains(.command)
+        defer { isPlainClick = false }
+        super.mouseDown(with: event)
+    }
+
+    override func clicked(onLink link: Any, at charIndex: Int) {
+        if isPlainClick, textStorage?.attribute(.needsCommand, at: charIndex, effectiveRange: nil) != nil { return }
+        open(link, at: charIndex)
+    }
+
+    func open(_ link: Any, at index: Int) { super.clicked(onLink: link, at: index) }
+}
+
+final class OutputTextView: LinkTextView {
     var shown: StyledText?
     var shownDark = false
     var menuEntries: (@MainActor () -> [MenuEntry])?
@@ -76,9 +96,9 @@ final class OutputTextView: NSTextView {
         return textStorage.attribute(.link, at: layoutManager.characterIndexForGlyph(at: glyph), effectiveRange: nil) as? URL
     }
 
-    /// A click on a link: the pane decides what opens (see `PaneModel.clicked`).
-    override func clicked(onLink link: Any, at charIndex: Int) {
-        guard let links, let url = link as? URL else { return super.clicked(onLink: link, at: charIndex) }
+    /// The pane decides what opens (see `PaneModel.clicked`).
+    override func open(_ link: Any, at index: Int) {
+        guard let links, let url = link as? URL else { return super.open(link, at: index) }
         links.open(url)
     }
 
@@ -100,6 +120,13 @@ final class OutputTextView: NSTextView {
             tc.size = NSSize(width: newSize.width, height: .greatestFiniteMagnitude)
         }
     }
+}
+
+extension NSAttributedString.Key {
+    /// Text the program linked itself; the value is the address, or "" for one that can't be opened.
+    static let programLink = NSAttributedString.Key("SwifttyProgramLink")
+    /// A link that only ⌘-click opens.
+    static let needsCommand = NSAttributedString.Key("SwifttyNeedsCommand")
 }
 
 /// Turns styled terminal output into an attributed string for the current appearance.
@@ -130,16 +157,52 @@ enum OutputStyler {
             if let bg { attrs[.backgroundColor] = bg }
             if s.underline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
             if s.strikethrough { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-            // The address behind the text shows when the pointer rests on it.
-            if let link = s.link { attrs[.link] = link; attrs[.toolTip] = link.absoluteString }
+            if let link = s.link { attrs[.link] = link }
+            if s.isLinked { attrs[.programLink] = s.link?.absoluteString ?? "" }
             out.append(NSAttributedString(string: run.text, attributes: attrs))
         }
         // Web addresses are links: underlined, and a click opens them.
-        // (Not where the program said itself what the text links to.)
-        for link in LinkFinder.links(in: out.string) where out.attribute(.link, at: link.range.location, effectiveRange: nil) == nil {
+        let written = LinkFinder.links(in: out.string)
+        for link in written where !hasProgramLink(out, in: link.range) {
             out.addAttribute(.link, value: link.url, range: link.range)
         }
+        markProgramLinks(in: out, written: written)
         return out
+    }
+
+    /// Whether the program linked any of the text there itself.
+    private static func hasProgramLink(_ text: NSAttributedString, in range: NSRange) -> Bool {
+        var found = false
+        text.enumerateAttribute(.programLink, in: range) { value, _, stop in
+            if value != nil { found = true; stop.pointee = true }
+        }
+        return found
+    }
+
+    /// The address behind a program's link shows when the pointer rests on it. One whose
+    /// text is another address opens only with ⌘ (see `LinkTextView`).
+    private static func markProgramLinks(in out: NSMutableAttributedString, written: [LinkFinder.Link]) {
+        var links: [(url: URL, range: NSRange)] = []
+        let text = out.string as NSString
+        out.enumerateAttribute(.programLink, in: NSRange(location: 0, length: out.length)) { value, range, _ in
+            guard value != nil, let url = out.attribute(.link, at: range.location, effectiveRange: nil) as? URL else { return }
+            // Line by line, as the terminal judges a link while the program runs.
+            var start = range.location
+            while start < range.upperBound {
+                let end = min(text.lineRange(for: NSRange(location: start, length: 0)).upperBound, range.upperBound)
+                links.append((url, NSRange(location: start, length: end - start)))
+                start = end
+            }
+        }
+        var next = 0
+        for link in links {
+            // (Both are in the text's order: the addresses before this link are done with.)
+            while next < written.count, written[next].range.upperBound <= link.range.location { next += 1 }
+            let near = written[next...].prefix { $0.range.location < link.range.upperBound }
+            let misleads = LinkFinder.misleads(link.url, at: link.range, written: Array(near))
+            out.addAttribute(.toolTip, value: LinkFinder.tip(for: link.url, needsCommand: misleads), range: link.range)
+            if misleads { out.addAttribute(.needsCommand, value: true, range: link.range) }
+        }
     }
 
     static func color(_ c: TermColor, palette: [NSColor]) -> NSColor? {

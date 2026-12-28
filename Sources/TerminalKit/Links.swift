@@ -22,6 +22,35 @@ public enum LinkFinder {
         return url
     }
 
+    /// Whether an address written as a link's text is the one behind it.
+    static func shows(_ written: URL, _ target: URL) -> Bool {
+        func plain(_ url: URL) -> URLComponents? {
+            guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
+            parts.scheme = url.scheme?.lowercased()
+            parts.percentEncodedHost = url.host(percentEncoded: true)?.lowercased()
+            if parts.path == "/" { parts.path = "" }
+            return parts
+        }
+        guard let written = plain(written) else { return false }
+        return written == plain(target)
+    }
+
+    /// Whether some linked text says it goes somewhere else than it does: a web address
+    /// that is written there, wholly or in part, isn't the one behind it. A plain click
+    /// doesn't open such a link.
+    /// - Parameters:
+    ///   - range: where in the text the link is (UTF-16).
+    ///   - written: the addresses in the text (see `links`).
+    public static func misleads(_ target: URL, at range: NSRange, written: [Link]) -> Bool {
+        written.contains { NSIntersectionRange($0.range, range).length > 0 && !shows($0.url, target) }
+    }
+
+    /// What resting the pointer on a link says: where it goes, and how to open it when a
+    /// click alone doesn't.
+    public static func tip(for url: URL, needsCommand: Bool) -> String {
+        url.absoluteString + (needsCommand ? "\n⌘-click to open" : "")
+    }
+
     public static func links(in text: String) -> [Link] {
         // (Nothing to look for in most lines, and the detector is not cheap.)
         guard text.contains("://"), let detector else { return [] }

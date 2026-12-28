@@ -259,9 +259,9 @@ struct CaptureTests {
         let address = URL(string: "https://example.com/a;b")
         // It isn't in the text, and a change of colors inside the link doesn't end it.
         let out = try capture("\u{1b}]8;id=1;https://example.com/a;b\u{1b}\\my \u{1b}[31mlink\u{1b}[0m\u{1b}]8;;\u{1b}\\ text")
-        #expect(out.runs == [run("my ") { $0.link = address }, run("link") { $0.link = address; $0.fg = .palette(1) }, run(" text")])
-        // One that isn't a web address is only its text.
-        #expect(try capture("\u{1b}]8;;file:///etc/passwd\u{1b}\\link\u{1b}]8;;\u{1b}\\ text").runs == [run("link text")])
+        #expect(out.runs == [run("my ") { $0.link = address; $0.isLinked = true }, run("link") { $0.link = address; $0.isLinked = true; $0.fg = .palette(1) }, run(" text")])
+        // One that isn't a web address isn't kept, only that there was one.
+        #expect(try capture("\u{1b}]8;;file:///etc/passwd\u{1b}\\link\u{1b}]8;;\u{1b}\\ text").runs == [run("link") { $0.isLinked = true }, run(" text")])
     }
 
     @Test func leavesOutWhatIsNotText() throws {

@@ -11,7 +11,7 @@ that has no section here.
 
 - **Programs can use the mouse.** A program that asks for it (GitHub Copilot CLI, `vim` with `mouse=a`, `htop`) now gets your clicks, drags and scrolling: click in its prompt to put the caret there, or drag over its text to select it its own way.
 - **Select text while a program runs.** Drag over a running program's output and press ⌘C. A double click selects a word, a triple click a line, and ⌥ held while you drag a block of columns. When the program uses the mouse itself, hold ⇧ to select in Swiftty instead.
-- **Links behind text open.** A program can put a web address behind a label ("Open in browser"): a click opens it, while the program runs and in its finished block. Rest the pointer on a link to see where it goes.
+- **Links behind text open.** A program can put a web address behind a label ("Open in browser"): a click opens it, while the program runs and in its finished block. Rest the pointer on a link to see where it goes. One whose text is a different web address than the one behind it opens only with ⌘-click.
 
 ### Changed
 

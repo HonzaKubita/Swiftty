@@ -118,6 +118,8 @@ public final class TerminalEngine {
     }
 
     isolated deinit {
+        ghostty_key_event_free(keyEvent)
+        ghostty_key_encoder_free(keyEncoder)
         ghostty_mouse_event_free(mouseEvent)
         ghostty_mouse_encoder_free(mouseEncoder)
         ghostty_selection_gesture_free(selectionGesture, terminal)

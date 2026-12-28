@@ -21,6 +21,9 @@ public struct TermStyle: Sendable, Hashable {
     public var invisible = false
     /// The web address the program put behind the text (OSC 8).
     public var link: URL?
+    /// The program linked the text, also when `link` is nil because it is to something a
+    /// click may not open: an address written in the text is then not a link either.
+    public var isLinked = false
 
     public init() {}
 }
@@ -131,6 +134,7 @@ public struct StyledText: Sendable, Hashable {
                             var address = String.UnicodeScalarView()
                             address.append(contentsOf: body[(separator + 1)...])
                             style.link = LinkFinder.url(behind: String(address))
+                            style.isLinked = !address.isEmpty
                         }
                     }
                     i = j
@@ -167,9 +171,10 @@ public struct StyledText: Sendable, Hashable {
             switch p {
             case 0:
                 // (A link ends with its own sequence, not with the colors.)
-                let link = style.link
+                let (link, isLinked) = (style.link, style.isLinked)
                 style = TermStyle()
                 style.link = link
+                style.isLinked = isLinked
             case 1: style.bold = true
             case 2: style.faint = true
             case 3: style.italic = true

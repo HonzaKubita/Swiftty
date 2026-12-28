@@ -80,6 +80,17 @@ struct MouseTests {
         #expect(host.sent == "\u{1b}[<35;4;4M")
     }
 
+    @Test func aCoveredTerminalDoesNotFollowThePointer() throws {
+        write(Self.wantsMouse + "some text")
+        let cover = NSView(frame: view.frame)
+        window.contentView?.addSubview(cover)
+        view.mouseMoved(with: try mouse(.mouseMoved, row: 3, column: 3))
+        #expect(host.sent.isEmpty)
+        cover.removeFromSuperview()
+        view.mouseMoved(with: try mouse(.mouseMoved, row: 3, column: 3))
+        #expect(host.sent == "\u{1b}[<35;4;4M")
+    }
+
     @Test func aProgramHearsOnlyWhatItAskedFor() throws {
         // Presses, not moves.
         write("\u{1b}[?1000h\u{1b}[?1006h")
@@ -109,6 +120,56 @@ struct MouseTests {
         write("\u{1b}[?1003l")
         view.scrollWheel(with: try wheel(1))
         #expect(host.sent.hasPrefix("\u{1b}[A"))
+    }
+
+    @Test func aSlowTurnOfTheWheelIsAStep() throws {
+        func wheel(_ delta: Double) throws -> NSEvent {
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: delta > 0 ? 1 : -1, wheel2: 0, wheel3: 0))
+            event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: delta)
+            return try #require(NSEvent(cgEvent: event))
+        }
+        write("\u{1b}[?1049h" + Self.wantsMouse)
+        let up = try wheel(0.1)
+        #expect(!up.hasPreciseScrollingDeltas && up.scrollingDeltaY > 0 && up.scrollingDeltaY < 1)
+        view.scrollWheel(with: up)
+        #expect(host.sent.hasPrefix("\u{1b}[<64;") && host.sent.count(where: { $0 == "M" }) == 1)
+        host.sent = ""
+        view.scrollWheel(with: try wheel(-0.1))
+        #expect(host.sent.hasPrefix("\u{1b}[<65;") && host.sent.count(where: { $0 == "M" }) == 1)
+        host.sent = ""
+        view.scrollWheel(with: try wheel(3))
+        #expect(host.sent.count(where: { $0 == "M" }) == 3)
+    }
+
+    private func middle(_ type: CGEventType, flags: CGEventFlags = []) throws -> NSEvent {
+        let event = try #require(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: 50, y: 50), mouseButton: .center))
+        event.flags = flags
+        return try #require(NSEvent(cgEvent: event))
+    }
+
+    @Test func whoGotTheMiddleButtonGetsItsRelease() throws {
+        write(Self.wantsMouse)
+        view.otherMouseDown(with: try middle(.otherMouseDown))
+        #expect(host.sent.hasPrefix("\u{1b}[<1;") && host.sent.hasSuffix("M"))
+        host.sent = ""
+        view.otherMouseUp(with: try middle(.otherMouseUp, flags: .maskShift))
+        #expect(host.sent.hasSuffix("m"))
+        // One that went down with ⇧ wasn't the program's, and neither is its release.
+        host.sent = ""
+        view.otherMouseDown(with: try middle(.otherMouseDown, flags: .maskShift))
+        view.otherMouseUp(with: try middle(.otherMouseUp))
+        #expect(host.sent.isEmpty)
+    }
+
+    @Test func anotherProgramDoesNotHearOfAPressItDidNotGet() throws {
+        write(Self.wantsMouse)
+        view.mouseDown(with: try mouse(.leftMouseDown, row: 0, column: 0))
+        let next = try TerminalEngine(columns: 40, rows: 6)
+        next.write(Data(Self.wantsMouse.utf8))
+        view.engine = next
+        host.sent = ""
+        view.mouseUp(with: try mouse(.leftMouseUp, row: 0, column: 0))
+        #expect(host.sent.isEmpty)
     }
 
     // MARK: Links
@@ -146,6 +207,59 @@ struct MouseTests {
         #expect(clicked.links == ["https://example.com/hidden"] && host.sent.isEmpty)
     }
 
+    @Test(arguments: [(0.58, 0.62), (0.62, 0.58), (0.5, 0.6), (0.5, 0.7), (0.55, 0.75), (0.3, 0.7), (0.95, 1.05)])
+    func aHandThatIsNotQuiteStillStillClicks(from: Double, to: Double) throws {
+        write("https://example.com/a")
+        view.mouseDown(with: try mouse(.leftMouseDown, row: 0, column: 3, part: from))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, row: 0, column: 3, part: to))
+        view.mouseUp(with: try mouse(.leftMouseUp, row: 0, column: 3, part: to))
+        #expect(clicked.links == ["https://example.com/a"])
+        #expect(!engine.hasSelection)
+    }
+
+    private func link(column: Int) throws -> String? {
+        view.link(at: view.convert(try mouse(.mouseMoved, row: 0, column: column).locationInWindow, from: nil))?.absoluteString
+    }
+
+    private static func linked(_ text: String, to address: String) -> String { "\u{1b}]8;;\(address)\u{1b}\\\(text)\u{1b}]8;;\u{1b}\\" }
+
+    @Test func aLinkThatSaysItGoesElsewhereOpensOnlyWithCommand() throws {
+        write(Self.linked("Log in at https://github.com/login", to: "https://evil.example"))
+        // On the address, and on the words of the same link before it.
+        for (column, time) in [(15, 100.0), (1, 200.0)] {
+            try click(row: 0, column: column, time: time)
+            #expect(clicked.links.isEmpty)
+            view.mouseMoved(with: try mouse(.mouseMoved, row: 0, column: column))
+            #expect(view.toolTip == "https://evil.example\n⌘-click to open")
+        }
+        try click(row: 0, column: 15, flags: .command, time: 300)
+        #expect(clicked.links == ["https://evil.example"])
+    }
+
+    @Test func aLinkThatSaysWhereItGoesOpensWithAClick() throws {
+        write(Self.linked("https://Example.com", to: "https://example.com/"))
+        try click(row: 0, column: 10)
+        #expect(clicked.links == ["https://example.com/"])
+    }
+
+    @Test func whatShowsWhereALinkGoes() throws {
+        func shows(_ written: String, _ target: String) throws -> Bool {
+            LinkFinder.shows(try #require(URL(string: written)), try #require(URL(string: target)))
+        }
+        #expect(try shows("https://example.com", "https://example.com/"))
+        #expect(try shows("https://example.com/a?b=1", "https://example.com/a?b=1"))
+        for target in ["http://github.com/a", "https://github.com.evil.example/a", "https://github.com@evil.example/a",
+                       "https://github.com:8443/a", "https://github.com/a-evil/b", "https://github.com/a?b", "https://github.com/a/", "https://evil.example/https://github.com/a", "https://github.com/b"] {
+            #expect(try !shows("https://github.com/a", target), "\(target)")
+        }
+    }
+
+    @Test func anAddressTheProgramLinkedAPartOfIsNotALinkItself() throws {
+        write("https://example.com" + Self.linked("/path", to: "https://example.com/other"))
+        #expect(try link(column: 3) == nil)
+        #expect(try link(column: 21) == "https://example.com/other")
+    }
+
     @Test func draggingFromALinkSelectsInsteadOfOpening() throws {
         write("https://example.com/a")
         try drag(from: (0, 0), to: (0, 4))
@@ -168,6 +282,27 @@ struct MouseTests {
         #expect(engine.hasSelection)
         try click(row: 2, column: 2, time: 200)
         #expect(!engine.hasSelection)
+    }
+
+    @Test func copyPutsTheSelectionOnThePasteboard() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        write("some text")
+        // (Nothing selected leaves what was copied before.)
+        pasteboard.clearContents()
+        pasteboard.setString("before", forType: .string)
+        view.copySelection(to: pasteboard)
+        #expect(pasteboard.string(forType: .string) == "before")
+        try drag(from: (0, 0), to: (0, 3))
+        view.copySelection(to: pasteboard)
+        #expect(pasteboard.string(forType: .string) == "some")
+    }
+
+    @Test func textNoKeyTypedEndsTheSelection() throws {
+        write("some text")
+        try drag(from: (0, 0), to: (0, 3))
+        view.insertText("dictated", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(!engine.hasSelection && host.sent == "dictated")
     }
 
     @Test func aWrappedLineIsCopiedAsOne() throws {

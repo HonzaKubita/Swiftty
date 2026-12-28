@@ -451,7 +451,7 @@ final class FindingScrollView: NSScrollView {
 /// It is made on a layout manager (TextKit 1) that lays out only what is looked at
 /// (`allowsNonContiguousLayout`): a very long text opens at once and can be scrolled
 /// straight to its end.
-class FindingTextView: NSTextView {
+class FindingTextView: LinkTextView {
     var onCancel: (() -> Void)?
     var isKeyboardTarget = false { didSet { if isKeyboardTarget, !oldValue { takeKeyboard() } } }
 
