@@ -40,6 +40,11 @@ import Testing
         #expect(notes.unseen(current: "0.5.0", seen: "0.4.0") == nil)
     }
 
+    @Test func notesThatWaitForTheirVersionAreNotShown() {
+        let notes = ReleaseNotes(markdown: "# Notes\n\n## Unreleased\n\n- Soon.\n\n## 0.4.0\n\n- Now.\n")
+        #expect(notes.versions == [.init(number: "0.4.0", text: "- Now.")])
+    }
+
     @Test func theNotesTheAppCarriesCoverItsVersion() throws {
         // The file in the repository reads, and has a section for the version being built.
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

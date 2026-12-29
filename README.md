@@ -101,7 +101,7 @@ wrong. I would love to hear what you think, about the idea and about Swiftty:
 - **Completions as you type.** After a command, matching files and folders appear right away. <kbd>Tab</kbd> moves through them, <kbd>Return</kbd> uses one, and <kbd>Return</kbd> with nothing picked runs the command. Grey inline suggestions come from your history; <kbd>→</kbd> accepts them.
 - **Pick what a name means.** When your PATH holds two `python3`, or a name is both Swiftty's own command and a program (`view`), the prompt shows which one will run, and <kbd>⌥</kbd> <kbd>Tab</kbd> switches to the next for that tab.
 - **Variables as a list.** <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> shows the tab's environment in a filterable list; <kbd>Return</kbd> edits one in the prompt.
-- **Fast, faithful terminal.** Full-screen programs like `vim`, `htop`, and `less` get a GPU-drawn terminal powered by Ghostty's terminal engine.
+- **Fast, faithful terminal.** Full-screen programs like `vim`, `htop`, and `less` get a GPU-drawn terminal powered by Ghostty's terminal engine. Programs that use the mouse get it; hold <kbd>⇧</kbd> to select text in Swiftty instead, and <kbd>⌘</kbd>-click to open a link.
 - **The same on your servers.** Over ssh, Swiftty can put its small backend on a Linux or macOS server, and tabs there get the same prompt, blocks and completions. The sidebar groups tabs by machine.
 - **Quick Terminal.** Press a global hotkey from any app for a full-screen terminal on the display under your pointer. Its tabs keep running while it's hidden.
 - **In the menu bar, and at login.** Swiftty keeps running after its last window closes, with an item in the menu bar (New Window, the Quick Terminal, Settings, Quit), so the hotkey always works; it can leave the Dock while no window is open. **Settings › General › When you log in** starts it at login, either with a window or only in the menu bar.
@@ -255,7 +255,8 @@ scripts/build-ghostty.sh     # once: fetches and builds libghostty-vt
 scripts/bundle.sh release    # builds the backend and the app into build/Swiftty.app
 ```
 
-`swift test` runs the app's tests (run `scripts/build-backend.sh` first; two of them talk to a real backend),
+`swift test` runs the app's tests (run `scripts/build-backend.sh` first; two of them talk to a real backend, and
+others need [swiftty-plugins](https://github.com/HonzaKubita/swiftty-plugins) checked out next to this repository),
 and `go test ./...` in `backend/` runs the backend's.
 
 ## Plugins

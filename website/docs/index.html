@@ -426,7 +426,7 @@ make: *** [test] Error 1</div>
         <li><strong>Output is native text.</strong> Select it, copy it, drag it out; it re-wraps when the window changes width.</li>
         <li><strong>Long output stays manageable.</strong> A block shows the end of a long output (the last 300 lines). <strong>Show All</strong> (<kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>O</kbd> for the last command) opens all of it, up to 50,000 lines, in a scrolling view with Find.</li>
         <li><strong>A menu on every block.</strong> The ••• button, or a right click, copies the command or its output, finds in the output (<kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>F</kbd> for the last one), shows all of it, or runs it again.</li>
-        <li><strong>Links.</strong> A web address in output opens in your browser on a click, also while the program is still running.</li>
+        <li><strong>Links.</strong> A web address in output opens in your browser on a click, also while the program is still running (with <kbd>⌘</kbd>-click when the program uses the mouse itself). So does one a program put behind other text, like “Open in browser”: rest the pointer on it to see where it goes. If its text is a different web address than the one behind it, only <kbd>⌘</kbd>-click opens it.</li>
         <li><strong><kbd>⌘</kbd> <kbd>K</kbd></strong> clears the blocks.</li>
       </ul>
     </section>
@@ -436,6 +436,8 @@ make: *** [test] Error 1</div>
       <ul>
         <li><strong>The running command has the keyboard.</strong> Start <code>python3</code> and you are typing into it at once.</li>
         <li><strong>Full-screen programs</strong> like <code>vim</code>, <code>htop</code> and <code>less</code> take over the pane with a GPU-drawn terminal, powered by Ghostty's terminal engine, and give it back when they exit.</li>
+        <li><strong>Select while it runs.</strong> Drag over a running program's output and press <kbd>⌘</kbd> <kbd>C</kbd>. A double click selects a word, a triple click a line, and <kbd>⌥</kbd> held while you drag a block of columns.</li>
+        <li><strong>Programs that use the mouse</strong> get your clicks, drags and scrolling. Hold <kbd>⇧</kbd> to select text in Swiftty instead, and <kbd>⌘</kbd>-click to open a link. A right click is always Swiftty's menu.</li>
         <li><strong>Stop and Kill.</strong> <kbd>⌃</kbd> <kbd>C</kbd> or <kbd>⌘</kbd> <kbd>.</kbd> asks the program to end; <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>.</kbd> ends it at once. Both are buttons on the block too.</li>
         <li><strong>Minimise.</strong> A web server or anything that only has to keep running becomes a chip above the prompt with <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>M</kbd>, and the prompt is free again. A click on the chip shows its terminal; <strong>Restore</strong> makes it the tab's running command again. Chips turn green or red when their program ends and can be renamed.</li>
         <li><strong>Variables as a list.</strong> <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>E</kbd> shows the tab's environment in a filterable list; <kbd>Return</kbd> puts one in the prompt to edit.</li>

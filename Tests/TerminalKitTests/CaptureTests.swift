@@ -255,9 +255,18 @@ struct CaptureTests {
         #expect(t.captureOutput().runs == expected)
     }
 
+    @Test func keepsTheAddressBehindALink() throws {
+        let address = URL(string: "https://example.com/a;b")
+        // It isn't in the text, and a change of colors inside the link doesn't end it.
+        let out = try capture("\u{1b}]8;id=1;https://example.com/a;b\u{1b}\\my \u{1b}[31mlink\u{1b}[0m\u{1b}]8;;\u{1b}\\ text")
+        #expect(out.runs == [run("my ") { $0.link = address; $0.isLinked = true }, run("link") { $0.link = address; $0.isLinked = true; $0.fg = .palette(1) }, run(" text")])
+        // One that isn't a web address isn't kept, only that there was one.
+        #expect(try capture("\u{1b}]8;;file:///etc/passwd\u{1b}\\link\u{1b}]8;;\u{1b}\\ text").runs == [run("link") { $0.isLinked = true }, run(" text")])
+    }
+
     @Test func leavesOutWhatIsNotText() throws {
-        // A link's address, a title, the bell.
-        #expect(try capture("\u{1b}]8;;https://example.com\u{1b}\\link\u{1b}]8;;\u{1b}\\ \u{1b}]0;title\u{07}text\u{07}").runs == [run("link text")])
+        // A title, the bell.
+        #expect(try capture("link \u{1b}]0;title\u{07}text\u{07}").runs == [run("link text")])
         // Text written over other text: what is on the screen counts.
         #expect(try capture("progress 10%\rprogress 99%\r\ndone").runs == [run("progress 99%\ndone")])
         #expect(try capture("abc\u{08}\u{08}X").runs == [run("aXc")])

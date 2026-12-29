@@ -88,6 +88,9 @@ public final class TerminalEngine {
     private var callbackBox: Unmanaged<CallbackBox>?
     var keyEncoder: GhosttyKeyEncoder?
     var keyEvent: GhosttyKeyEvent?
+    var mouseEncoder: GhosttyMouseEncoder?
+    var mouseEvent: GhosttyMouseEvent?
+    var selectionGesture: GhosttySelectionGesture?
 
     /// Holds a weak reference back to the engine for C callbacks.
     final class CallbackBox {
@@ -115,6 +118,11 @@ public final class TerminalEngine {
     }
 
     isolated deinit {
+        ghostty_key_event_free(keyEvent)
+        ghostty_key_encoder_free(keyEncoder)
+        ghostty_mouse_event_free(mouseEvent)
+        ghostty_mouse_encoder_free(mouseEncoder)
+        ghostty_selection_gesture_free(selectionGesture, terminal)
         if let rowCells { ghostty_render_state_row_cells_free(rowCells) }
         if let rowIterator { ghostty_render_state_row_iterator_free(rowIterator) }
         if let renderState { ghostty_render_state_free(renderState) }
